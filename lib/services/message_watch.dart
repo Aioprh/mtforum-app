@@ -143,6 +143,7 @@ class MessageWatch extends ChangeNotifier {
 
   Timer? _timer;
   SharedPreferences? _prefs;
+  bool _lastLoggedIn = false;
 
   bool get enabled => _enabled;
 
@@ -160,7 +161,22 @@ class MessageWatch extends ChangeNotifier {
     MessageNotifier.bind();
     _prefs ??= await SharedPreferences.getInstance();
     _enabled = _prefs!.getBool(_enabledKey) ?? false;
+    _lastLoggedIn = AppState.instance.isLoggedIn;
+    AppState.instance.addListener(_onAppStateChanged);
     if (_enabled) unawaited(start());
+  }
+
+  /// 登录态变了要跟着起停：之前开着开关但没登录时，登录成功要自动恢复；
+  /// 退出登录则把后台检测收掉，别拿失效 Cookie 一直打站点。
+  void _onAppStateChanged() {
+    final loggedIn = AppState.instance.isLoggedIn;
+    if (loggedIn == _lastLoggedIn) return;
+    _lastLoggedIn = loggedIn;
+    if (loggedIn && _enabled && !_running) {
+      unawaited(start());
+    } else if (!loggedIn && (_timer != null || _running)) {
+      unawaited(stop());
+    }
   }
 
   /// 开关。打开时申请通知权限并拉起前台服务；被拒绝返回 false。

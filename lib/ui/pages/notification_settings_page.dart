@@ -300,7 +300,8 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
             padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Text(
               '检测完全在本机完成，只读取你的私信会话与提醒列表，'
-              '不会上传任何内容。Android 的后台限制可能让提醒延迟几分钟。',
+              '不会上传任何内容。从最近任务划掉应用后后台检测会停止，'
+              '重新打开会自动恢复；Android 的省电策略也可能让提醒延迟几分钟。',
               style: TextStyle(
                 fontSize: 11,
                 height: 1.6,
