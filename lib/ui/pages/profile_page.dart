@@ -17,6 +17,7 @@ import 'followers_page.dart';
 import 'following_page.dart';
 import 'login_page.dart';
 import 'notifications_page.dart';
+import 'notification_settings_page.dart';
 import 'privacy_settings_page.dart';
 import 'profile_settings_page.dart';
 import 'liquid_glass_sheet.dart';
@@ -418,6 +419,9 @@ class _ProfilePageState extends State<ProfilePage>
                   _menuGroup(scheme, [
                     _MenuItem(Icons.notifications_none_rounded, '消息通知', () {
                       _openPage(const NotificationsPage());
+                    }),
+                    _MenuItem(Icons.notifications_active_outlined, '通知设置', () {
+                      _openPage(const NotificationSettingsPage());
                     }),
                     _MenuItem(Icons.mail_outline_rounded, '私信', () {
                       _openPage(const PmListPage());

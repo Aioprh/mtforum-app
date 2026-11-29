@@ -7,6 +7,7 @@ import 'core/app_config.dart';
 import 'core/app_theme.dart';
 import 'core/block_list.dart';
 import 'mcp/mcp_server.dart';
+import 'services/message_watch.dart';
 import 'state/app_state.dart';
 import 'ui/app_shell.dart';
 
@@ -25,6 +26,8 @@ Future<void> main() async {
   }
   // 上次开着 MCP 服务的话，开机自动恢复监听；关着就只读一下配置。
   unawaited(McpServer.instance.load());
+  // 消息提醒：开着就恢复前台服务与定时检测。
+  unawaited(MessageWatch.instance.load());
   runApp(const MtForumApp());
   // 首帧之后 Activity 才把原生通道挂上，这时补一次保活对齐——
   // main 里那一次 start 可能因为通道还没就绪而静默失败。

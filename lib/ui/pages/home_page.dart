@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../data/models.dart';
+import '../../services/message_watch.dart';
 import '../../state/app_state.dart';
 import '../pages/thread_page.dart';
 import '../widgets/glass_app_bar.dart';
@@ -108,18 +109,36 @@ class _HomePageState extends State<HomePage> {
                   ],
                 ),
               ),
-              IconButton.filledTonal(
-                onPressed: () => Navigator.of(context)
-                    .push(appRoute(builder: (_) => const NotificationsPage())),
-                icon: const Icon(Icons.notifications_none_rounded, size: 21),
-                style: IconButton.styleFrom(
-                  backgroundColor: scheme.surface,
-                  foregroundColor: scheme.onSurface,
-                  minimumSize: const Size(42, 42),
-                  side: BorderSide(
-                    color: scheme.outlineVariant.withValues(alpha: 0.6),
-                  ),
-                ),
+              AnimatedBuilder(
+                animation: MessageWatch.instance,
+                builder: (context, _) {
+                  final unread = MessageWatch.instance.unread;
+                  final icon = Icon(
+                    unread > 0
+                        ? Icons.notifications_rounded
+                        : Icons.notifications_none_rounded,
+                    size: 21,
+                  );
+                  return IconButton.filledTonal(
+                    onPressed: () => Navigator.of(context)
+                        .push(appRoute(builder: (_) => const NotificationsPage())),
+                    icon: unread <= 0
+                        ? icon
+                        : Badge(
+                            label: Text(unread > 99 ? '99+' : '$unread'),
+                            offset: const Offset(2, -2),
+                            child: icon,
+                          ),
+                    style: IconButton.styleFrom(
+                      backgroundColor: scheme.surface,
+                      foregroundColor: scheme.onSurface,
+                      minimumSize: const Size(42, 42),
+                      side: BorderSide(
+                        color: scheme.outlineVariant.withValues(alpha: 0.6),
+                      ),
+                    ),
+                  );
+                },
               ),
               const SizedBox(width: 8),
               IconButton.filledTonal(

@@ -3779,6 +3779,38 @@ class ForumRepository {
       RegExp(r'^\d{1,2}:\d{2}$').hasMatch(text) ||
       RegExp(r'^(昨天|今天|前天)').hasMatch(text);
 
+  /// 提醒页各分类的未读合计。
+  ///
+  /// 后台检测只需要一个数字：逐条拉列表至少要打「我的帖子 / 坛友互动 /
+  /// 系统提醒」三个分类页，而总览页导航上的红点数字一次请求就能拿全。
+  /// 模板把计数放在 `li.b_b` 里的 `.notice_r`，改版时回退到全页查找。
+  Future<int> fetchNoticeUnreadCount() async {
+    final result = await _http.get('home.php', query: {
+      'mod': 'space',
+      'do': 'notice',
+      'mobile': '2',
+    });
+    _ensureOk(result);
+    return parseNoticeUnreadCount(result.body);
+  }
+
+  /// 公开给单元测试。
+  @visibleForTesting
+  int parseNoticeUnreadCountForTest(String html) => parseNoticeUnreadCount(html);
+
+  int parseNoticeUnreadCount(String html) {
+    final doc = parser.parse(html);
+    var nodes = doc.querySelectorAll('li.b_b .notice_r');
+    if (nodes.isEmpty) nodes = doc.querySelectorAll('.notice_r');
+    var total = 0;
+    for (final node in nodes) {
+      final digits = _clean(node.text).replaceAll(RegExp(r'\D'), '');
+      final value = int.tryParse(digits);
+      if (value != null && value > 0) total += value;
+    }
+    return total;
+  }
+
   /// 消息提醒（我的帖子 / 坛友互动 / 系统提醒 / 应用提醒）。
   ///
   /// 手机模板与桌面模板结构差异很大，这里不绑定单一选择器：先按「提醒行」收集，

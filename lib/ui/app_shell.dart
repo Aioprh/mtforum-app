@@ -6,10 +6,14 @@ import 'package:flutter/services.dart';
 import 'dart:ui';
 
 import '../state/app_state.dart';
+import '../services/message_notifier.dart';
+import '../services/message_watch.dart';
 
 import 'pages/boards_page.dart';
 import 'pages/compose_page.dart';
 import 'pages/home_page.dart';
+import 'pages/notifications_page.dart';
+import 'pages/pm_chat_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/update_sheet.dart';
 import 'pages/search_page.dart';
@@ -31,6 +35,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Timer? _autoCheckTimer;
 
+  /// 点系统通知的回调（热启动）；冷启动那一次从启动 Intent 里取。
+  StreamSubscription<String>? _notificationTaps;
+
   /// 上一次自动检查的时刻。冷启动必查；从后台回来则隔半小时才再查，
   /// 免得用户来回切应用就把 GitHub 的匿名额度撞干净。
   DateTime? _lastUpdateCheck;
@@ -39,6 +46,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 点通知回到 App 时 Flutter 已经活着，路由由原生主动递过来。
+    MessageNotifier.bind();
+    _notificationTaps = MessageNotifier.taps.listen(_openNotificationRoute);
+    // 冷启动那一次走启动 Intent，等首帧之后再取，Navigator 才稳。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_consumeLaunchRoute());
+      // main 里那次 start 可能撞上原生通道还没挂好，这里补一次对齐。
+      unawaited(MessageWatch.instance.sync());
+    });
     // 等首屏稳下来再查，别和首页的帖子请求抢带宽，也别一进来就弹窗。
     _autoCheckTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) _autoCheckUpdate();
@@ -49,18 +65,47 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _autoCheckTimer?.cancel();
+    _notificationTaps?.cancel();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
+    // 后台期间前台服务可能被 ROM 收掉，回来时补拉一次。
+    unawaited(MessageWatch.instance.sync());
     final last = _lastUpdateCheck;
     // 启动时 Flutter 也会发一次 resumed，那次交给 initState 的定时器，
     // 这里只管「从后台切回来」，且半小时内不重复请求。
     if (last == null) return;
     if (DateTime.now().difference(last) >= const Duration(minutes: 30)) {
       _autoCheckUpdate();
+    }
+  }
+
+  /// 冷启动：App 是被通知点开的，启动 Intent 里带着目标页面。
+  Future<void> _consumeLaunchRoute() async {
+    final raw = await MessageNotifier.consumeLaunchRoute();
+    if (raw == null || !mounted) return;
+    _openNotificationRoute(raw);
+  }
+
+  void _openNotificationRoute(String raw) {
+    if (!mounted) return;
+    final data = MessageWatch.decodeRoute(raw);
+    if (data == null) return;
+    switch (data['type']) {
+      case 'pm':
+        final uid = (data['uid'] as num?)?.toInt() ?? 0;
+        if (uid <= 0) return;
+        final name = (data['name'] as String?) ?? '';
+        Navigator.of(context).push(
+          appRoute(builder: (_) => PmChatPage(uid: uid, name: name)),
+        );
+      case 'notices':
+        Navigator.of(context).push(
+          appRoute(builder: (_) => const NotificationsPage()),
+        );
     }
   }
 

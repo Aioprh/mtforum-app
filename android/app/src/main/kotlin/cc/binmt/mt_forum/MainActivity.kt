@@ -26,9 +26,13 @@ class MainActivity : FlutterActivity() {
     /** 通知权限是异步回调，先把 Result 存下来等系统回话。 */
     private var notificationPermissionResult: MethodChannel.Result? = null
 
+    /** 留着给 onNewIntent 用：点通知时 Flutter 已经活着，要主动把路由递过去。 */
+    private var channel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        this.channel = channel
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "shareText" -> {
@@ -96,12 +100,65 @@ class MainActivity : FlutterActivity() {
                     requestIgnoreBatteryOptimizations()
                     result.success(true)
                 }
+                // ---- 消息通知 ----
+                "showMessageNotification" -> {
+                    val id = call.argument<Int>("id") ?: 1
+                    val title = call.argument<String>("title").orEmpty()
+                    val body = call.argument<String>("body").orEmpty()
+                    val route = call.argument<String>("route").orEmpty()
+                    result.success(MessageNotifications.show(this, id, title, body, route))
+                }
+                "cancelMessageNotification" -> {
+                    MessageNotifications.cancel(this, call.argument<Int>("id") ?: 0)
+                    result.success(true)
+                }
+                "cancelAllMessageNotifications" -> {
+                    MessageNotifications.cancelAll(this)
+                    result.success(true)
+                }
+                "messageNotificationPermission" -> result.success(MessageNotifications.canPost(this))
+                "startMessageWatch" -> {
+                    val accepted = runCatching { MessageWatchService.start(this) }.isSuccess
+                    if (!accepted) {
+                        result.success(false)
+                    } else {
+                        // 和 MCP 保活一样：startForegroundService 只是把 Intent
+                        // 递过去，服务真挂上前台要等 onStartCommand 回来。
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            runCatching { result.success(MessageWatchService.running) }
+                        }, 400)
+                    }
+                }
+                "stopMessageWatch" -> {
+                    runCatching { MessageWatchService.stop(this) }
+                    result.success(true)
+                }
+                "messageWatchRunning" -> result.success(MessageWatchService.running)
+                "consumeNotificationRoute" -> {
+                    val route = intent?.getStringExtra(MessageNotifications.EXTRA_ROUTE)
+                    intent?.removeExtra(MessageNotifications.EXTRA_ROUTE)
+                    result.success(route)
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
     // ---------------------------------------------------------- MCP 保活
+
+    /**
+     * 点通知回到已打开的 App：singleTask 下不会重建 Activity，只走这里。
+     * Flutter 引擎还活着就直接把路由递过去；引擎已经销毁时（极少数 ROM）
+     * 路由留在 intent 里，Dart 冷启动会自己取。
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val route = intent.getStringExtra(MessageNotifications.EXTRA_ROUTE) ?: return
+        val active = channel ?: return
+        intent.removeExtra(MessageNotifications.EXTRA_ROUTE)
+        active.invokeMethod("onNotificationTap", route)
+    }
 
     private fun hasNotificationPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
