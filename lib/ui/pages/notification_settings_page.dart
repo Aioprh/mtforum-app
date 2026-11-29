@@ -225,11 +225,14 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
                   ),
                   TextButton(
                     onPressed: () async {
-                      final granted =
-                          await MessageNotifier.requestPermission();
+                      final granted = await MessageNotifier.requestPermission();
                       await _refreshPermission();
                       if (!mounted) return;
-                      if (!granted) _toast('仍未授权，请到系统设置里允许通知');
+                      if (!granted) {
+                        // 系统不再弹授权框时，直接送到应用通知设置页。
+                        await MessageNotifier.openSettings();
+                        _toast('请在系统设置里允许「MT论坛」发送通知');
+                      }
                     },
                     child: const Text('去授权'),
                   ),

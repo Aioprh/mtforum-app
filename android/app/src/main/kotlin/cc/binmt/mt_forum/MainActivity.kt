@@ -117,6 +117,22 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "messageNotificationPermission" -> result.success(MessageNotifications.canPost(this))
+                "openNotificationSettings" -> {
+                    // Android 13 起用户拒绝过一次就不再弹系统框，只能把人送到
+                    // 应用的通知设置页自己开。
+                    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        }
+                    } else {
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        )
+                    }
+                    runCatching { startActivity(intent) }
+                    result.success(true)
+                }
                 "startMessageWatch" -> {
                     val accepted = runCatching { MessageWatchService.start(this) }.isSuccess
                     if (!accepted) {

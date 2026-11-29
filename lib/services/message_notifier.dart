@@ -69,6 +69,17 @@ class MessageNotifier {
     }
   }
 
+  /// 打开系统的应用通知设置页。Android 13 起拒绝过一次后，系统不会再弹
+  /// 授权框，只能让用户自己去设置里打开。
+  static Future<void> openSettings() async {
+    if (!supported) return;
+    try {
+      await _channel.invokeMethod<void>('openNotificationSettings');
+    } catch (_) {
+      // 系统页面拉不起来时保持原样。
+    }
+  }
+
   static Future<bool> show({
     required int id,
     required String title,
