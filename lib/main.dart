@@ -26,7 +26,7 @@ Future<void> main() async {
   }
   // 上次开着 MCP 服务的话，开机自动恢复监听；关着就只读一下配置。
   unawaited(McpServer.instance.load());
-  // 消息提醒：开着就恢复前台服务与定时检测。
+  // 消息提醒：登录后恢复应用内未读角标检测。
   unawaited(MessageWatch.instance.load());
   runApp(const MtForumApp());
   // 首帧之后 Activity 才把原生通道挂上，这时补一次保活对齐——

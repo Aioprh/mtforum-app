@@ -3781,34 +3781,82 @@ class ForumRepository {
 
   /// 提醒页各分类的未读合计。
   ///
-  /// 后台检测只需要一个数字：逐条拉列表至少要打「我的帖子 / 坛友互动 /
-  /// 系统提醒」三个分类页，而总览页导航上的红点数字一次请求就能拿全。
+  /// 角标只需要数字，逐条拉列表至少要打「我的帖子 / 坛友互动 / 系统提醒」
+  /// 三个分类页，而总览页导航上的红点数字一次请求就能拿全。
   /// 模板把计数放在 `li.b_b` 里的 `.notice_r`，改版时回退到全页查找。
-  Future<int> fetchNoticeUnreadCount() async {
+  Future<NoticeUnread> fetchNoticeUnread() async {
     final result = await _http.get('home.php', query: {
       'mod': 'space',
       'do': 'notice',
       'mobile': '2',
     });
     _ensureOk(result);
-    return parseNoticeUnreadCount(result.body);
+    return parseNoticeUnread(result.body);
   }
+
+  /// 只要总数时用这个，保留给旧调用方。
+  Future<int> fetchNoticeUnreadCount() async =>
+      (await fetchNoticeUnread()).total;
 
   /// 公开给单元测试。
   @visibleForTesting
-  int parseNoticeUnreadCountForTest(String html) => parseNoticeUnreadCount(html);
+  int parseNoticeUnreadCountForTest(String html) => parseNoticeUnread(html).total;
 
-  int parseNoticeUnreadCount(String html) {
+  /// 公开给单元测试。
+  @visibleForTesting
+  NoticeUnread parseNoticeUnreadForTest(String html) =>
+      parseNoticeUnread(html);
+
+  int parseNoticeUnreadCount(String html) => parseNoticeUnread(html).total;
+
+  /// 解析导航上的分类未读：`<li class="b_b interactive">…<span class="notice_r">2</span>`。
+  ///
+  /// 分类名优先取 li 的 class（与 view 参数同名），取不到再看链接文字，
+  /// 两者都没有时只累加总数，不猜分类。
+  NoticeUnread parseNoticeUnread(String html) {
     final doc = parser.parse(html);
-    var nodes = doc.querySelectorAll('li.b_b .notice_r');
-    if (nodes.isEmpty) nodes = doc.querySelectorAll('.notice_r');
+    var nodes = doc.querySelectorAll('li.b_b');
+    final byView = <String, int>{};
     var total = 0;
+
     for (final node in nodes) {
-      final digits = _clean(node.text).replaceAll(RegExp(r'\D'), '');
-      final value = int.tryParse(digits);
-      if (value != null && value > 0) total += value;
+      final badge = node.querySelector('.notice_r');
+      if (badge == null) continue;
+      final digits = _clean(badge.text).replaceAll(RegExp(r'\D'), '');
+      final value = int.tryParse(digits) ?? 0;
+      if (value <= 0) continue;
+      total += value;
+      final view = _noticeViewOf(node);
+      if (view.isNotEmpty) {
+        byView[view] = (byView[view] ?? 0) + value;
+      }
     }
-    return total;
+
+    // 模板改版后可能没有 li.b_b 包裹，退回全页计数：至少总数是对的。
+    if (nodes.isEmpty || (total == 0 && byView.isEmpty)) {
+      total = 0;
+      for (final badge in doc.querySelectorAll('.notice_r')) {
+        final digits = _clean(badge.text).replaceAll(RegExp(r'\D'), '');
+        final value = int.tryParse(digits);
+        if (value != null && value > 0) total += value;
+      }
+    }
+    return NoticeUnread(total: total, byView: byView);
+  }
+
+  /// 从导航项认出分类：先看 class，再看文字。
+  String _noticeViewOf(Element node) {
+    const views = <String>{'mypost', 'interactive', 'system', 'app', 'friend'};
+    for (final name in node.classes) {
+      if (views.contains(name)) return name;
+    }
+    final text = _clean(node.text);
+    if (text.contains('我的帖子')) return 'mypost';
+    if (text.contains('坛友互动')) return 'interactive';
+    if (text.contains('系统提醒')) return 'system';
+    if (text.contains('应用提醒')) return 'app';
+    if (text.contains('粉丝') || text.contains('好友')) return 'friend';
+    return '';
   }
 
   /// 消息提醒（我的帖子 / 坛友互动 / 系统提醒 / 应用提醒）。
@@ -3974,6 +4022,7 @@ class ForumRepository {
         '');
 
     var tid = 0;
+    var pid = 0;
     var uid = 0;
     var pmUid = 0;
     var isPm = false;
@@ -3990,6 +4039,7 @@ class ForumRepository {
           tid = linkTid;
           threadUrl = href;
         }
+        if (pid == 0) pid = _pidFromHref(href);
         continue;
       }
       if (_isPmLink(href)) {
@@ -4055,6 +4105,7 @@ class ForumRepository {
       url: _absolute(url),
       kind: view,
       tid: tid,
+      pid: pid,
       uid: uid,
       avatar: target == NoticeTarget.user ? avatar : '',
       unread: unread,
@@ -4083,6 +4134,14 @@ class ForumRepository {
     final direct = RegExp(r'[?&](?:amp;)?(?:ptid|tid)=(\d+)').firstMatch(href);
     if (direct != null) return _firstInt(direct.group(1)) ?? 0;
     final rewrite = RegExp(r'thread-(\d+)-').firstMatch(href);
+    return _firstInt(rewrite?.group(1)) ?? 0;
+  }
+
+  /// 楼层编号：`…&pid=77777` 或重写后的 `…-pid-77777.html`。
+  int _pidFromHref(String href) {
+    final direct = RegExp(r'[?&](?:amp;)?pid=(\d+)').firstMatch(href);
+    if (direct != null) return _firstInt(direct.group(1)) ?? 0;
+    final rewrite = RegExp(r'pid-(\d+)').firstMatch(href);
     return _firstInt(rewrite?.group(1)) ?? 0;
   }
 

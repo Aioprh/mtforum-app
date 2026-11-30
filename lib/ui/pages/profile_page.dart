@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_config.dart';
 import '../../data/models.dart';
+import '../../services/message_watch.dart';
 import '../../state/app_state.dart';
 import '../widgets/glass_app_bar.dart';
 import '../widgets/sign_in_badge.dart';
@@ -305,9 +306,11 @@ class _ProfilePageState extends State<ProfilePage>
     super.build(context);
     final scheme = Theme.of(context).colorScheme;
     return AnimatedBuilder(
-      animation: AppState.instance,
+      animation: Listenable.merge([AppState.instance, MessageWatch.instance]),
       builder: (context, _) {
         final state = AppState.instance;
+        final watch = MessageWatch.instance;
+        final unread = watch.unread;
         final profile = state.profile;
         final topInset = glassTopInset(context);
         return Scaffold(
@@ -417,15 +420,26 @@ class _ProfilePageState extends State<ProfilePage>
                   ]),
                   const SizedBox(height: 14),
                   _menuGroup(scheme, [
-                    _MenuItem(Icons.notifications_none_rounded, '消息通知', () {
-                      _openPage(const NotificationsPage());
-                    }),
-                    _MenuItem(Icons.notifications_active_outlined, '通知设置', () {
+                    _MenuItem(
+                      Icons.notifications_none_rounded,
+                      '消息通知',
+                      () {
+                        _openPage(const NotificationsPage());
+                      },
+                      badge: unread,
+                      trailing: unread > 0 ? '$unread 条未读' : null,
+                    ),
+                    _MenuItem(Icons.tune_rounded, '消息提醒设置', () {
                       _openPage(const NotificationSettingsPage());
                     }),
-                    _MenuItem(Icons.mail_outline_rounded, '私信', () {
-                      _openPage(const PmListPage());
-                    }),
+                    _MenuItem(
+                      Icons.mail_outline_rounded,
+                      '私信',
+                      () {
+                        _openPage(const PmListPage());
+                      },
+                      badge: watch.pmUnread,
+                    ),
                     _MenuItem(Icons.group_outlined, '我的好友', () {
                       _openPage(const FriendsPage());
                     }),
@@ -727,13 +741,27 @@ class _ProfilePageState extends State<ProfilePage>
                   color: scheme.outlineVariant.withValues(alpha: 0.45),
                 ),
               ListTile(
-                leading: Icon(
-                  items[i].icon,
-                  size: 21,
-                  color: items[i].danger
-                      ? scheme.error
-                      : scheme.onSurfaceVariant,
-                ),
+                leading: items[i].badge > 0
+                    ? Badge(
+                        label: Text(
+                          items[i].badge > 99 ? '99+' : '${items[i].badge}',
+                        ),
+                        backgroundColor: scheme.error,
+                        child: Icon(
+                          items[i].icon,
+                          size: 21,
+                          color: items[i].danger
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
+                      )
+                    : Icon(
+                        items[i].icon,
+                        size: 21,
+                        color: items[i].danger
+                            ? scheme.error
+                            : scheme.onSurfaceVariant,
+                      ),
                 title: Text(
                   items[i].label,
                   style: TextStyle(
@@ -779,6 +807,7 @@ class _MenuItem {
     this.onTap, {
     this.danger = false,
     this.trailing,
+    this.badge = 0,
   });
 
   final IconData icon;
@@ -788,6 +817,9 @@ class _MenuItem {
 
   /// 右侧箭头前的状态文字，比如液态玻璃的「已开启 / 已关闭」。
   final String? trailing;
+
+  /// 图标上的未读角标；0 表示不显示。
+  final int badge;
 }
 
 /// 个人主题 / 回复 / 收藏列表。

@@ -102,52 +102,48 @@ class _VideoCardState extends State<VideoCard> {
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _expanded ? _player(accent) : _cover(scheme, accent),
+                // 只留一个不占高度的悬浮「收起」，视频下方不再挂标题条。
+                if (_expanded)
+                  Positioned(
+                    left: 8,
+                    top: 8,
+                    child: _collapseButton(),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _collapseButton() {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _collapse,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: _expanded ? _player(accent) : _cover(scheme, accent),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-                child: Row(
-                  children: [
-                    Icon(Icons.movie_outlined, size: 17, color: scheme.primary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.title ?? '视频演示',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 14, height: 1.3, fontWeight: FontWeight.w600, color: scheme.onSurface),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _expanded ? '正在正文中播放' : widget.video.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11.5, height: 1.3, color: scheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_expanded)
-                      TextButton(
-                        onPressed: _collapse,
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size(0, 32),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text('收起', style: TextStyle(fontSize: 12.5)),
-                      )
-                    else
-                      Icon(Icons.chevron_right_rounded, size: 18, color: scheme.outline),
-                  ],
+              Icon(Icons.unfold_less_rounded, size: 14, color: Colors.white),
+              SizedBox(width: 4),
+              Text(
+                '收起',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.2,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
                 ),
               ),
             ],

@@ -108,11 +108,11 @@ String _oneLine(String value) {
   return '${line.substring(0, 79)}…';
 }
 
-/// 私信 / 提醒的后台检测与通知调度。
+/// 私信 / 提醒的未读检测。
 ///
-/// 只在用户主动开启后工作：拉起前台服务保活，定时调论坛接口比对未读，
-/// 发现新内容就弹系统通知。所有网络请求复用 [AppState] 里那套登录态与
-/// 解析逻辑，不额外维护一份 Cookie。
+/// 只在应用内工作：定时拉一次私信与提醒总览，把未读数发给界面画角标。
+/// 不发系统通知、不拉起前台服务，也不申请通知权限——用户点开应用才看得到，
+/// 离开应用就不再请求。
 class MessageWatch extends ChangeNotifier {
   MessageWatch._();
 
@@ -120,15 +120,17 @@ class MessageWatch extends ChangeNotifier {
 
   static const String _enabledKey = 'mt_forum_message_notify';
 
-  /// 后台检测间隔。论坛不是即时通讯，五分钟一次足够，也不至于明显耗电。
-  static const Duration interval = Duration(minutes: 5);
+  /// 前台检测间隔。论坛不是即时通讯，三分钟一次足够，也不至于明显耗电。
+  static const Duration interval = Duration(minutes: 3);
 
   /// 从后台切回来 / 手动检测的最小间隔，避免来回切应用就打满请求。
-  static const Duration minGap = Duration(seconds: 60);
+  static const Duration minGap = Duration(seconds: 30);
 
-  bool _enabled = false;
-  bool _running = false;
+  bool _enabled = true;
   int _unread = 0;
+  int _pmUnread = 0;
+  int _noticeUnread = 0;
+  Map<String, int> _noticeByView = const <String, int>{};
   bool _polling = false;
   bool _primed = false;
   DateTime? _lastCheckedAt;
@@ -139,7 +141,6 @@ class MessageWatch extends ChangeNotifier {
 
   /// 最近一次拉到的会话列表。请求失败时沿用，避免把角标误清零。
   List<PmConversation> _lastPm = const <PmConversation>[];
-  int _noticeUnread = 0;
 
   Timer? _timer;
   SharedPreferences? _prefs;
@@ -147,39 +148,51 @@ class MessageWatch extends ChangeNotifier {
 
   bool get enabled => _enabled;
 
-  /// 前台保活服务此刻是否在跑；关掉时恒为 false。
-  bool get running => _running;
-
-  /// 未读私信会话 + 未读提醒的合计，给首页角标用。
+  /// 未读私信会话 + 未读提醒的合计，给各入口角标用。
   int get unread => _unread;
+
+  /// 有未读私信的会话数。
+  int get pmUnread => _pmUnread;
+
+  /// 提醒的未读总数（我的帖子 / 坛友互动 / 系统提醒…之和）。
+  int get noticeUnread => _noticeUnread;
+
+  /// 提醒的分类未读，键见 [NoticeUnread.byView]。
+  Map<String, int> get noticeByView => _noticeByView;
 
   DateTime? get lastCheckedAt => _lastCheckedAt;
 
   String? get lastError => _lastError;
 
   Future<void> load() async {
-    MessageNotifier.bind();
     _prefs ??= await SharedPreferences.getInstance();
-    _enabled = _prefs!.getBool(_enabledKey) ?? false;
+    // 旧版本用的是系统通知 + 前台服务；升级后把它们收干净，
+    // 新版本只画应用内角标。
+    MessageNotifier.bind();
+    unawaited(MessageNotifier.stopWatch());
+    unawaited(MessageNotifier.cancelAll());
+    // 默认开启：用户要的是「打开应用就能看到哪里有新消息」，
+    // 不该先让人去设置里找一个开关。
+    _enabled = _prefs!.getBool(_enabledKey) ?? true;
     _lastLoggedIn = AppState.instance.isLoggedIn;
     AppState.instance.addListener(_onAppStateChanged);
     if (_enabled) unawaited(start());
   }
 
-  /// 登录态变了要跟着起停：之前开着开关但没登录时，登录成功要自动恢复；
-  /// 退出登录则把后台检测收掉，别拿失效 Cookie 一直打站点。
+  /// 登录态变了要跟着起停：之前开着但没登录时，登录成功要自动恢复；
+  /// 退出登录则把检测收掉，别拿失效 Cookie 一直打站点。
   void _onAppStateChanged() {
     final loggedIn = AppState.instance.isLoggedIn;
     if (loggedIn == _lastLoggedIn) return;
     _lastLoggedIn = loggedIn;
-    if (loggedIn && _enabled && !_running) {
+    if (loggedIn && _enabled) {
       unawaited(start());
-    } else if (!loggedIn && (_timer != null || _running)) {
+    } else if (!loggedIn && _timer != null) {
       unawaited(stop());
     }
   }
 
-  /// 开关。打开时申请通知权限并拉起前台服务；被拒绝返回 false。
+  /// 开关。只控制应用内角标，不涉及任何系统权限。
   Future<bool> setEnabled(bool value) async {
     _prefs ??= await SharedPreferences.getInstance();
     if (!value) {
@@ -195,12 +208,6 @@ class MessageWatch extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    final granted = await MessageNotifier.requestPermission();
-    if (!granted) {
-      _lastError = '系统通知权限未授予';
-      notifyListeners();
-      return false;
-    }
     _enabled = true;
     _lastError = null;
     await _prefs!.setBool(_enabledKey, true);
@@ -210,22 +217,15 @@ class MessageWatch extends ChangeNotifier {
   }
 
   Future<void> start() async {
-    if (!MessageNotifier.supported) {
-      _lastError = '当前平台不支持系统通知';
-      notifyListeners();
-      return;
-    }
     if (!AppState.instance.isLoggedIn) {
       _lastError = '登录后才会检测新消息';
       notifyListeners();
       return;
     }
-    MessageNotifier.bind();
-    _running = await MessageNotifier.startWatch();
     _timer?.cancel();
     _timer = Timer.periodic(interval, (_) => unawaited(checkNow()));
     notifyListeners();
-    // 首屏还在加载帖子，先让一让带宽；这次只建基线，不弹旧消息。
+    // 首屏还在加载帖子，先让一让带宽；这次只建基线，不闪角标。
     unawaited(
       Future<void>.delayed(const Duration(seconds: 4), () async {
         if (_enabled) await checkNow(force: true);
@@ -236,27 +236,21 @@ class MessageWatch extends ChangeNotifier {
   Future<void> stop() async {
     _timer?.cancel();
     _timer = null;
-    await MessageNotifier.stopWatch();
-    _running = false;
     _primed = false;
     _seenPm = <int, String>{};
     _seenNoticeUnread = 0;
     _noticeUnread = 0;
+    _noticeByView = const <String, int>{};
+    _pmUnread = 0;
     _lastPm = const <PmConversation>[];
     _unread = 0;
     notifyListeners();
   }
 
-  /// 回到前台时对齐一次：服务被系统收掉了就重新拉起，顺手查一遍。
+  /// 回到前台时对齐一次。
   Future<void> sync() async {
     if (!_enabled) return;
     if (!AppState.instance.isLoggedIn) return;
-    if (!MessageNotifier.supported) return;
-    final alive = await MessageNotifier.watchRunning();
-    if (!alive) {
-      _running = await MessageNotifier.startWatch();
-      notifyListeners();
-    }
     await checkNow();
   }
 
@@ -281,7 +275,9 @@ class MessageWatch extends ChangeNotifier {
         // 单边失败时沿用上一次的会话列表，别把未读角标误清零。
       }
       try {
-        _noticeUnread = await repo.fetchNoticeUnreadCount();
+        final unread = await repo.fetchNoticeUnread();
+        _noticeUnread = unread.total;
+        _noticeByView = unread.byView;
         noticeOk = true;
       } catch (_) {
         // 同上：保留旧的提醒计数。
@@ -301,44 +297,15 @@ class MessageWatch extends ChangeNotifier {
       _seenPm = diff.seenPm;
       _seenNoticeUnread = diff.seenNoticeUnread;
       _unread = diff.unread;
+      _pmUnread = diff.seenPm.length;
       _primed = true;
       _lastError = null;
       _lastCheckedAt = DateTime.now();
-
-      // 前台不弹系统通知：用户已经打开 App，角标足够；后台才值得打扰。
-      final foreground =
-          WidgetsBinding.instance.lifecycleState == null ||
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-      if (!foreground) {
-        for (final notice in diff.notices) {
-          await MessageNotifier.show(
-            id: notice.id,
-            title: notice.title,
-            body: notice.body,
-            route: notice.route,
-          );
-        }
-      }
+      // 这里不再弹系统通知，新消息只体现在角标上。
     } finally {
       _polling = false;
       notifyListeners();
     }
-  }
-
-  /// 手动发一条测试通知，让用户在设置页确认链路通不通。
-  Future<bool> sendTestNotification() async {
-    final granted = await MessageNotifier.requestPermission();
-    if (!granted) {
-      _lastError = '系统通知权限未授予';
-      notifyListeners();
-      return false;
-    }
-    return MessageNotifier.show(
-      id: 990002,
-      title: 'MT论坛消息提醒',
-      body: '通知已就绪，有新私信或回复时会在这里提醒你',
-      route: jsonEncode({'type': 'notices'}),
-    );
   }
 
   /// 解析原生透传的路由，界面层据此跳转。
@@ -350,5 +317,18 @@ class MessageWatch extends ChangeNotifier {
       // 老版本或异常数据：当作无法识别。
     }
     return null;
+  }
+
+  /// 测试用：直接写入角标数据，不触发网络请求。
+  @visibleForTesting
+  void debugSetCounts({
+    int pm = 0,
+    Map<String, int> notices = const <String, int>{},
+  }) {
+    _pmUnread = pm;
+    _noticeByView = Map<String, int>.unmodifiable(notices);
+    _noticeUnread = notices.values.fold(0, (sum, value) => sum + value);
+    _unread = _pmUnread + _noticeUnread;
+    notifyListeners();
   }
 }

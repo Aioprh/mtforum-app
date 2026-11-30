@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/http_session.dart';
 import '../../data/models.dart';
+import '../../services/message_watch.dart';
 import '../../state/app_state.dart';
 import '../widgets/state_views.dart';
 import '../widgets/glass_app_bar.dart';
@@ -133,10 +136,15 @@ class _NativeNoticeCategoryPageState extends State<NativeNoticeCategoryPage> {
 
   /// 每条提醒的目标页面在解析阶段就已确定，这里只做分发，不再出现「无法识别」的死路。
   Future<void> _openItem(NoticeItem item) async {
+    await _openTarget(item);
+    if (mounted) unawaited(MessageWatch.instance.checkNow(force: true));
+  }
+
+  Future<void> _openTarget(NoticeItem item) async {
     switch (item.target) {
       case NoticeTarget.thread:
         await Navigator.of(context).push(appRoute(
-          builder: (_) => ThreadPage(tid: item.tid),
+          builder: (_) => ThreadPage(tid: item.tid, initialPid: item.pid),
         ));
       case NoticeTarget.user:
         await Navigator.of(context).push(appRoute(

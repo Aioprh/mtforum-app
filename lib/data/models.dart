@@ -106,6 +106,7 @@ class NoticeItem {
     this.url = '',
     this.kind = '',
     this.tid = 0,
+    this.pid = 0,
     this.uid = 0,
     this.avatar = '',
     this.unread = false,
@@ -121,6 +122,10 @@ class NoticeItem {
   /// 目标主题编号（兼容 tid / ptid / thread-数字 三种写法）。
   final int tid;
 
+  /// 目标楼层编号。回复提醒的链接带 `pid=` 时能精确落到被回复的那一楼，
+  /// 取不到时为 0，只打开主题。
+  final int pid;
+
   /// 目标用户编号（回复人、关注人等）。
   final int uid;
 
@@ -132,6 +137,19 @@ class NoticeItem {
   final NoticeTarget target;
 
   bool get hasTarget => target != NoticeTarget.none;
+}
+
+/// 提醒导航上的未读汇总。
+///
+/// [byView] 的键与站点分类一致：mypost / interactive / system / app / friend，
+/// 页面据此在对应分类上画角标；解析不到分类时只保留 [total]。
+class NoticeUnread {
+  const NoticeUnread({this.total = 0, this.byView = const {}});
+
+  final int total;
+  final Map<String, int> byView;
+
+  int operator [](String view) => byView[view] ?? 0;
 }
 
 /// 好友（空间好友列表）。

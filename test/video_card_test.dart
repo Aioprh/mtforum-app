@@ -31,7 +31,9 @@ void main() {
 
     expect(find.byType(VideoCard), findsOneWidget);
     expect(find.text('哔哩哔哩'), findsOneWidget);
-    expect(find.text('视频演示'), findsWidgets);
+    // 视频下方不再挂标题 / 状态信息条。
+    expect(find.text('视频演示'), findsNothing);
+    expect(find.text('点击在应用内播放'), findsNothing);
     expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
   });
 
@@ -72,8 +74,8 @@ void main() {
     ''');
 
     expect(find.byType(VideoCard), findsOneWidget);
-    expect(find.textContaining('点击在应用内播放'), findsOneWidget);
-    expect(find.text('视频演示'), findsWidgets);
+    expect(find.textContaining('点击在应用内播放'), findsNothing);
+    expect(find.text('视频演示'), findsNothing);
     expect(find.textContaining('感谢感谢', findRichText: true), findsWidgets);
   });
 
@@ -93,7 +95,7 @@ void main() {
 
     expect(find.byType(InlineVideoPlayer), findsOneWidget);
     expect(find.text('收起'), findsOneWidget);
-    expect(find.text('正在正文中播放'), findsOneWidget);
+    expect(find.text('正在正文中播放'), findsNothing);
     // 仍在帖子正文里，没有 push 播放页
     expect(find.byType(PostHtmlView), findsOneWidget);
     expect(find.byType(VideoPlayerPage), findsNothing);

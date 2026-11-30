@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/http_session.dart';
 import '../../data/models.dart';
+import '../../services/message_watch.dart';
 import '../../state/app_state.dart';
 import '../widgets/glass_app_bar.dart';
 import '../widgets/state_views.dart';
@@ -71,7 +74,10 @@ class _PmListPageState extends State<PmListPage> {
     await Navigator.of(context).push(appRoute(
       builder: (_) => PmChatPage(uid: conversation.uid, name: conversation.name),
     ));
-    if (mounted) await _load();
+    if (!mounted) return;
+    await _load();
+    // 读完会话回来，底栏与首页的未读角标要立刻减掉。
+    unawaited(MessageWatch.instance.checkNow(force: true));
   }
 
   @override
@@ -127,7 +133,21 @@ class _PmListPageState extends State<PmListPage> {
                                   final item = _items[index];
                                   return ListTile(
                                     contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                    leading: UserAvatar(url: item.avatar, name: item.name, size: 46),
+                                    leading: item.unread
+                                        ? Badge(
+                                            smallSize: 10,
+                                            backgroundColor: scheme.error,
+                                            child: UserAvatar(
+                                              url: item.avatar,
+                                              name: item.name,
+                                              size: 46,
+                                            ),
+                                          )
+                                        : UserAvatar(
+                                            url: item.avatar,
+                                            name: item.name,
+                                            size: 46,
+                                          ),
                                     title: Row(
                                       children: [
                                         Expanded(
@@ -135,7 +155,12 @@ class _PmListPageState extends State<PmListPage> {
                                             item.name.isEmpty ? 'UID ${item.uid}' : item.name,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: item.unread
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w600,
+                                            ),
                                           ),
                                         ),
                                         if (item.time.isNotEmpty)

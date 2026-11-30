@@ -59,6 +59,8 @@ void main() {
     final reply = items.first;
     expect(reply.target, NoticeTarget.thread);
     expect(reply.tid, 8888);
+    // 回复提醒带 pid，点进去要落到被回复的那一楼。
+    expect(reply.pid, 77777);
     expect(reply.title.contains('查看'), isFalse);
     expect(reply.title.contains('回复了您的帖子'), isTrue);
     expect(reply.time, '2026-10-29 09:00');

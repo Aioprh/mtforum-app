@@ -184,6 +184,34 @@ void main() {
       const html = '<div><span class="notice_r">4</span></div>';
       expect(repo.parseNoticeUnreadCountForTest(html), 4);
     });
+
+    test('按导航分类拆出未读数，供消息中心的分类角标使用', () {
+      const html = '''
+        <ul class="comiis_noticelist">
+          <li class="b_b mypost"><a><span class="notice_r">3</span>我的帖子</a></li>
+          <li class="b_b interactive"><a><span class="notice_r">2</span>坛友互动</a></li>
+          <li class="b_b system"><a>系统提醒</a></li>
+        </ul>
+      ''';
+      final unread = repo.parseNoticeUnreadForTest(html);
+      expect(unread.total, 5);
+      expect(unread['mypost'], 3);
+      expect(unread['interactive'], 2);
+      expect(unread['system'], 0);
+    });
+
+    test('没有 class 时按导航文字认分类', () {
+      const html = '''
+        <ul>
+          <li class="b_b"><a><span class="notice_r">1</span>应用提醒</a></li>
+          <li class="b_b"><a><span class="notice_r">4</span>我的粉丝</a></li>
+        </ul>
+      ''';
+      final unread = repo.parseNoticeUnreadForTest(html);
+      expect(unread.total, 5);
+      expect(unread['app'], 1);
+      expect(unread['friend'], 4);
+    });
   });
 
   group('decodeRoute', () {

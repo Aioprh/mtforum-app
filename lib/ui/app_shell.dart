@@ -52,7 +52,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // 冷启动那一次走启动 Intent，等首帧之后再取，Navigator 才稳。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_consumeLaunchRoute());
-      // main 里那次 start 可能撞上原生通道还没挂好，这里补一次对齐。
+      // main 里那次检测可能早于登录态恢复，这里补一次对齐。
       unawaited(MessageWatch.instance.sync());
     });
     // 等首屏稳下来再查，别和首页的帖子请求抢带宽，也别一进来就弹窗。
@@ -72,7 +72,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
-    // 后台期间前台服务可能被 ROM 收掉，回来时补拉一次。
+    // 回到前台立刻对齐一次未读角标。
     unawaited(MessageWatch.instance.sync());
     final last = _lastUpdateCheck;
     // 启动时 Flutter 也会发一次 resumed，那次交给 initState 的定时器，
@@ -99,12 +99,20 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         final uid = (data['uid'] as num?)?.toInt() ?? 0;
         if (uid <= 0) return;
         final name = (data['name'] as String?) ?? '';
-        Navigator.of(context).push(
-          appRoute(builder: (_) => PmChatPage(uid: uid, name: name)),
+        unawaited(
+          Navigator.of(context)
+              .push(appRoute(builder: (_) => PmChatPage(uid: uid, name: name)))
+              .then((_) {
+            if (mounted) unawaited(MessageWatch.instance.checkNow(force: true));
+          }),
         );
       case 'notices':
-        Navigator.of(context).push(
-          appRoute(builder: (_) => const NotificationsPage()),
+        unawaited(
+          Navigator.of(context)
+              .push(appRoute(builder: (_) => const NotificationsPage()))
+              .then((_) {
+            if (mounted) unawaited(MessageWatch.instance.checkNow(force: true));
+          }),
         );
     }
   }
@@ -149,6 +157,23 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       );
   }
 
+  /// 未读角标：只挂在「我的」上，消息入口在那一栏里。
+  Widget _withUnreadBadge(Widget child, {Key? key}) {
+    return AnimatedBuilder(
+      key: key,
+      animation: MessageWatch.instance,
+      builder: (context, _) {
+        final unread = MessageWatch.instance.unread;
+        if (unread <= 0) return child;
+        return Badge(
+          label: Text(unread > 99 ? '99+' : '$unread'),
+          offset: const Offset(5, -5),
+          child: child,
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
@@ -170,25 +195,29 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   selectedIndex: _index,
                   onDestinationSelected: (value) =>
                       setState(() => _index = value),
-                  destinations: const [
-                    NavigationDestination(
+                  destinations: [
+                    const NavigationDestination(
                       icon: Icon(Icons.home_outlined),
                       selectedIcon: Icon(Icons.home_rounded),
                       label: '首页',
                     ),
-                    NavigationDestination(
+                    const NavigationDestination(
                       icon: Icon(Icons.grid_view_outlined),
                       selectedIcon: Icon(Icons.grid_view_rounded),
                       label: '版块',
                     ),
-                    NavigationDestination(
+                    const NavigationDestination(
                       icon: Icon(Icons.search_rounded),
                       selectedIcon: Icon(Icons.search_rounded),
                       label: '搜索',
                     ),
                     NavigationDestination(
-                      icon: Icon(Icons.person_outline_rounded),
-                      selectedIcon: Icon(Icons.person_rounded),
+                      icon: _withUnreadBadge(
+                        const Icon(Icons.person_outline_rounded),
+                      ),
+                      selectedIcon: _withUnreadBadge(
+                        const Icon(Icons.person_rounded),
+                      ),
                       label: '我的',
                     ),
                   ],
@@ -320,16 +349,33 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                                         duration: const Duration(
                                           milliseconds: 180,
                                         ),
-                                        child: Icon(
-                                          _index == i
-                                              ? items[i].$2
-                                              : items[i].$1,
-                                          key: ValueKey('nav-icon-$i-$_index'),
-                                          size: 22,
-                                          color: _index == i
-                                              ? scheme.primary
-                                              : scheme.onSurfaceVariant,
-                                        ),
+                                        child: i == 3
+                                            ? _withUnreadBadge(
+                                                Icon(
+                                                  _index == i
+                                                      ? items[i].$2
+                                                      : items[i].$1,
+                                                  size: 22,
+                                                  color: _index == i
+                                                      ? scheme.primary
+                                                      : scheme.onSurfaceVariant,
+                                                ),
+                                                key: ValueKey(
+                                                  'nav-icon-$i-$_index',
+                                                ),
+                                              )
+                                            : Icon(
+                                                _index == i
+                                                    ? items[i].$2
+                                                    : items[i].$1,
+                                                key: ValueKey(
+                                                  'nav-icon-$i-$_index',
+                                                ),
+                                                size: 22,
+                                                color: _index == i
+                                                    ? scheme.primary
+                                                    : scheme.onSurfaceVariant,
+                                              ),
                                       ),
                                       const SizedBox(height: 3),
                                       Text(
