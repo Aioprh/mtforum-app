@@ -90,7 +90,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                       label: Text(badge > 99 ? '99+' : '$badge'),
                       backgroundColor: scheme.error,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                   ],
                   Icon(Icons.chevron_right_rounded, color: scheme.outline),
                 ],

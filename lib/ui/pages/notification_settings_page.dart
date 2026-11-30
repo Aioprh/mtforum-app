@@ -89,7 +89,7 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
 
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: const GlassAppBar(title: Text('消息提醒')),
+      appBar: const GlassAppBar(title: Text('消息提醒设置')),
       body: ListView(
         padding: glassPagePadding(context, top: 16),
         children: [
