@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'thread_glass.dart';
 
@@ -101,6 +102,7 @@ class GlassSearchField extends StatefulWidget {
     this.onChanged,
     this.onSubmitted,
     this.autofocus = false,
+    this.focusNode,
     this.height = 46,
     this.leading = Icons.search_rounded,
   });
@@ -110,6 +112,9 @@ class GlassSearchField extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
   final bool autofocus;
+
+  /// 外部持有的焦点节点。搜索页需要自己控制什么时候把焦点从输入框上摘掉。
+  final FocusNode? focusNode;
   final double height;
   final IconData leading;
 
@@ -118,8 +123,10 @@ class GlassSearchField extends StatefulWidget {
 }
 
 class _GlassSearchFieldState extends State<GlassSearchField> {
-  final FocusNode _focus = FocusNode();
+  FocusNode? _ownFocus;
   bool _focused = false;
+
+  FocusNode get _focus => widget.focusNode ?? (_ownFocus ??= FocusNode());
 
   @override
   void initState() {
@@ -128,9 +135,19 @@ class _GlassSearchFieldState extends State<GlassSearchField> {
   }
 
   @override
+  void didUpdateWidget(covariant GlassSearchField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      (oldWidget.focusNode ?? _ownFocus)?.removeListener(_onFocusChanged);
+      _focus.addListener(_onFocusChanged);
+      _onFocusChanged();
+    }
+  }
+
+  @override
   void dispose() {
     _focus.removeListener(_onFocusChanged);
-    _focus.dispose();
+    _ownFocus?.dispose();
     super.dispose();
   }
 
@@ -177,6 +194,12 @@ class _GlassSearchFieldState extends State<GlassSearchField> {
               focusNode: _focus,
               autofocus: widget.autofocus,
               textInputAction: TextInputAction.search,
+              // 搜索词是完整关键词，不需要输入法参与联想和自动纠错；开着的话
+              // 键盘收起后输入法仍会保留候选条，返回时跟着键盘一起弹回来。
+              enableSuggestions: false,
+              autocorrect: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
               onChanged: widget.onChanged,
               onSubmitted: widget.onSubmitted,
               cursorHeight: 18,

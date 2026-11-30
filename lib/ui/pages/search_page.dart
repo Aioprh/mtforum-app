@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/block_list.dart';
 import '../../core/http_session.dart';
@@ -31,6 +32,7 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
   static const List<String> _suggestions = ['MT管理器', '教程', '求助', '逆向', '修改'];
 
   late final TextEditingController _keyword = TextEditingController(text: widget.initialKeyword);
+  final FocusNode _searchFocus = FocusNode();
 
   List<ForumCategory> _categories = const [];
   List<ThreadSummary> _results = const [];
@@ -62,8 +64,20 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _keyword.dispose();
     super.dispose();
+  }
+
+  /// 收起键盘并断开搜索框的输入连接。
+  ///
+  /// 只调 `unfocus()` 不够：搜索页是 AppShell 里常驻的 tab，输入框的
+  /// FocusNode 从头到尾都挂在树上，路由 pop 回来时焦点作用域会把它重新
+  /// 捡起来，输入法跟着恢复上一次的联想状态。这里把输入连接一起关掉。
+  void _dismissKeyboard() {
+    _searchFocus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
   }
 
   Future<void> _loadBoards() async {
@@ -82,7 +96,7 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
       _toast(_mode == 1 ? '请输入要搜索的用户名' : '请输入搜索关键词');
       return;
     }
-    FocusScope.of(context).unfocus();
+    _dismissKeyboard();
     if (_mode == 1) {
       await _searchUsers(keyword);
       return;
@@ -138,7 +152,7 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
   /// 切换搜索维度。另一边的结果留着，切回来不用重搜。
   void _switchMode(int mode) {
     if (mode == _mode) return;
-    FocusScope.of(context).unfocus();
+    _dismissKeyboard();
     setState(() {
       _mode = mode;
       _error = null;
@@ -280,6 +294,7 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
   Widget _searchField() {
     return GlassSearchField(
       controller: _keyword,
+      focusNode: _searchFocus,
       hintText: '搜索帖子、教程或资源…',
       onSubmitted: (_) => _search(),
     );
@@ -410,9 +425,17 @@ class _SearchPageState extends State<SearchPage> with AutomaticKeepAliveClientMi
         final thread = _results[index];
         return ThreadCard(
           thread: thread,
-          onTap: () => Navigator.of(context).push(
-            appRoute(builder: (_) => ThreadPage(tid: thread.tid, title: thread.title)),
-          ),
+          onTap: () async {
+            _dismissKeyboard();
+            await Navigator.of(context).push(
+              appRoute(builder: (_) => ThreadPage(tid: thread.tid, title: thread.title)),
+            );
+            if (!mounted) return;
+            // 帖子页退场时输入法可能把自己的键盘重新唤起来，回来后再压一次。
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _dismissKeyboard();
+            });
+          },
         );
       },
     );
