@@ -231,7 +231,10 @@ jobs:
       # 就过期，手机上想直接装包只有 Releases 这条公开链接。
       # tag 名按版本号取，同一版本重复构建只会更新同一个 Release 的附件，
       # 不会堆出一串同名版本。
+      # 只有 main 和 v* 标签才发 Release；其他分支手动触发时只产出 Artifacts，
+      # 版本号没 +1，发出去会覆盖线上同名 Release 的安装包。
       - name: Publish release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.app_version.outputs.version) }}
