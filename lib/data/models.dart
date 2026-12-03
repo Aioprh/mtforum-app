@@ -743,9 +743,10 @@ class MallCheckout {
     this.hidden = const <String, String>{},
     this.fields = const <MagicFormField>[],
     this.preview = '',
+    this.method = 'post',
   });
 
-  /// 表单提交地址；为空表示该页已是结果页。
+  /// 提交地址；为空表示该页已是结果页。
   final String action;
   final String formhash;
   final Map<String, String> hidden;
@@ -754,7 +755,173 @@ class MallCheckout {
   /// 确认页 / 结果页上的可见文本（商品信息、卡密等）。
   final String preview;
 
-  bool get isForm => action.isNotEmpty;
+  /// 提交方式。keke_integralmall 的确认页有时不是表单，而是一个
+  /// 「确认购买」的 GET 链接（带 formhash），这时只能按链接走。
+  final String method;
+
+  /// 需要填字段的 POST 表单。
+  bool get isForm => action.isNotEmpty && method != 'get';
+
+  /// 只需点一下的 GET 确认链接。
+  bool get isLink => action.isNotEmpty && method == 'get';
+
+  /// 站点已经把结果给出来了，没有可提交的东西。
+  bool get isResult => action.isEmpty;
+}
+
+/// 抢购 / 兑换结果：把站点提示页那一串行文本拆成能排版的字段。
+///
+/// Discuz 的提示页没有语义标签，只有「商品名 / 本次购买应付 / 当前账户余额 /
+/// 确认购买 / 再逛逛」这样一行行排下来。原样塞进对话框就是一段没有层级的
+/// 白字，连按钮文案都会被当成正文。这里先把该归位的归位、该丢的导航词丢掉，
+/// 剩下的（卡密、提示语）原样保留。
+class MallResult {
+  const MallResult({
+    this.title = '抢购结果',
+    this.product = '',
+    this.pay = '',
+    this.balance = '',
+    this.note = '',
+    this.raw = '',
+  });
+
+  factory MallResult.fromText(String text, {String productTitle = ''}) {
+    final raw = text.replaceAll('\r', '').trim();
+    final lines = raw
+        .split('\n')
+        .map((line) => line.replaceAll('\u00a0', ' ').trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+
+    var product = '';
+    var pay = '';
+    var balance = '';
+    final rest = <String>[];
+
+    final payLine = RegExp(r'^(?:本次购买应付|本次应付|应付金额|应付|需支付|支付金额)\s*[:：]?\s*(.+)$');
+    final balanceLine = RegExp(r'^(?:当前账户余额|账户余额|当前余额|余额)\s*[:：]?\s*(.+)$');
+    final productLine = RegExp(r'^(?:商品名称|商品)\s*[:：]\s*(.+)$');
+
+    for (final line in lines) {
+      final compact = line.replaceAll(RegExp(r'\s+'), '');
+      if (_navWords.contains(compact)) continue;
+      // 结论已经当标题了，正文里不要再复述一遍；长句留着，可能是补充说明。
+      if (_verdict(line) != '抢购结果' && compact.length <= 8) continue;
+
+      final asProduct = productLine.firstMatch(line);
+      if (asProduct != null && product.isEmpty) {
+        product = asProduct.group(1)!.trim();
+        continue;
+      }
+      final asPay = payLine.firstMatch(line);
+      if (asPay != null && pay.isEmpty) {
+        pay = _amount(asPay.group(1)!);
+        continue;
+      }
+      final asBalance = balanceLine.firstMatch(line);
+      if (asBalance != null && balance.isEmpty) {
+        balance = _amount(asBalance.group(1)!);
+        continue;
+      }
+      rest.add(line);
+    }
+
+    // 提示页第一行通常就是商品名，和详情页标题对得上就收起来，别在弹窗里再念一遍。
+    final target = productTitle.replaceAll(RegExp(r'\s+'), '');
+    if (product.isEmpty && rest.isNotEmpty && target.isNotEmpty) {
+      if (rest.first.replaceAll(RegExp(r'\s+'), '') == target) {
+        product = rest.removeAt(0);
+      }
+    }
+    if (product.isEmpty) product = productTitle;
+
+    // 有些模板把所有内容挤在一行，按行匹配会全军覆没，再走一遍整串提取。
+    final flat = raw.replaceAll(RegExp(r'\s+'), ' ');
+    if (pay.isEmpty) {
+      pay = RegExp(r'(?:本次购买应付|应付金额|应付|需支付)\s*[:：]?\s*([0-9][0-9,.]*\s*(?:金币|积分|元|￥)?)')
+              .firstMatch(flat)
+              ?.group(1)
+              ?.trim() ??
+          '';
+    }
+    if (balance.isEmpty) {
+      balance = RegExp(r'(?:当前账户余额|账户余额|余额)\s*[:：]?\s*([0-9][0-9,.]*\s*(?:金币|积分|元|￥)?)')
+              .firstMatch(flat)
+              ?.group(1)
+              ?.trim() ??
+          '';
+    }
+    if (product.isEmpty && rest.isNotEmpty) {
+      final first = rest.first;
+      // 单行堆叠时 rest 里可能就是一整段说明，别把「本次购买应付…」当商品名。
+      final isInfo = payLine.hasMatch(first) ||
+          balanceLine.hasMatch(first) ||
+          RegExp(r'成功|失败|不足|售罄|已结束|无法').hasMatch(first);
+      if (!isInfo) product = rest.removeAt(0);
+    }
+    // 商品名既然单独显示了，正文里同名的行就不要再来一遍。
+    if (product.isNotEmpty) {
+      final key = product.replaceAll(RegExp(r'\s+'), '');
+      rest.removeWhere((line) => line.replaceAll(RegExp(r'\s+'), '') == key);
+    }
+
+    final note = rest.join('\n').trim();
+    return MallResult(
+      title: _verdict(raw),
+      product: product,
+      pay: pay,
+      balance: balance,
+      note: note,
+      raw: raw,
+    );
+  }
+
+  /// 结论文案，例如「抢购成功」「余额不足」。
+  final String title;
+
+  /// 商品名。
+  final String product;
+
+  /// 应付金额，例如「200 金币」。
+  final String pay;
+
+  /// 账户余额，例如「2476 金币」。
+  final String balance;
+
+  /// 卡密、补充说明等没被结构化的剩余文本。
+  final String note;
+
+  final String raw;
+
+  bool get failed => title == '余额不足' || title == '已售罄' || title == '抢购未完成';
+
+  bool get succeeded => title == '抢购成功';
+
+  /// 是否是提示页上的按钮文案（而不是正文）。
+  static bool isNavigationWord(String text) =>
+      _navWords.contains(text.replaceAll(RegExp(r'\s+'), ''));
+
+  /// 提示页里那些属于「按钮」而不是「正文」的词。
+  static const Set<String> _navWords = {
+    '确认购买', '确认兑换', '确认支付', '确认下单', '提交订单',
+    '再逛逛', '继续逛逛', '返回', '返回上一页', '返回首页', '返回商城',
+    '查看卡密', '查看卡密状态', '立即抢购', '关闭', '确定', '完成',
+  };
+
+  /// 只取金额本身：同一行后面常跟着「当前账户余额…」等其它信息。
+  static String _amount(String value) {
+    final trimmed = value.trim();
+    final match = RegExp(r'^([0-9][0-9,.]*\s*(?:金币|积分|元|￥)?)').firstMatch(trimmed);
+    return (match?.group(1) ?? trimmed).trim();
+  }
+
+  static String _verdict(String text) {
+    if (RegExp(r'余额不足|积分不足|金币不足').hasMatch(text)) return '余额不足';
+    if (RegExp(r'已售罄|已抢光|库存不足|已结束|已下架').hasMatch(text)) return '已售罄';
+    if (RegExp(r'失败|错误|无法|不能购买|没有权限').hasMatch(text)) return '抢购未完成';
+    if (RegExp(r'成功|已购买|已兑换|恭喜').hasMatch(text)) return '抢购成功';
+    return '抢购结果';
+  }
 }
 
 /// 站点功能模块中的一行（道具、任务、积分、推广等）。

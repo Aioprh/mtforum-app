@@ -5184,7 +5184,7 @@ class ForumRepository {
 
   /// 取可见文本：跳过 script / style 等源码节点，保留换行。
   /// 插件页面常把内联脚本写在正文容器里，直接取 `.text` 会把源码当成正文。
-  String _visibleText(Element? root, {int limit = 1600}) {
+  String _visibleText(Element? root, {int limit = 1600, bool Function(Element)? skip}) {
     if (root == null) return '';
     const skipped = {'script', 'style', 'noscript', 'iframe', 'link', 'meta', 'template', 'head'};
     const blocks = {
@@ -5199,6 +5199,7 @@ class ForumRepository {
       if (node is Element) {
         final tag = node.localName?.toLowerCase() ?? '';
         if (skipped.contains(tag)) return;
+        if (skip != null && skip(node)) return;
         final isBlock = blocks.contains(tag);
         if (isBlock) buffer.write('\n');
         for (final child in node.nodes) {
@@ -6087,7 +6088,7 @@ class ForumRepository {
     );
   }
 
-  /// 读取积分商城「立即抢购」确认页：返回站点要求的表单，或页面本身的结果文本。
+  /// 读取积分商城「立即抢购」确认页：返回站点要求的表单、确认链接，或结果文本。
   Future<MallCheckout> fetchMallCheckout(String href) async {
     final uri = Uri.tryParse(href);
     if (uri == null) throw SiteException('链接无效');
@@ -6102,8 +6103,29 @@ class ForumRepository {
     final message = _pageMessage(doc);
     if (message != null && _looksLikeError(message)) throw SiteException(message);
 
+    return parseMallCheckout(
+      result.body,
+      href: href,
+      fallbackMessage: message,
+    );
+  }
+
+  /// 解析确认页。公开给单元测试。
+  ///
+  /// 三种形态都要认：
+  /// 1. 带 formhash 的表单（POST）；
+  /// 2. 一个「确认购买」的 GET 链接（keke_integralmall 常见，之前只找表单，
+  ///    结果把确认页当成结果页弹了出来）；
+  /// 3. 页面本身就是结果（卡密、余额不足等）。
+  @visibleForTesting
+  MallCheckout parseMallCheckout(
+    String html, {
+    required String href,
+    String? fallbackMessage,
+  }) {
+    final doc = parser.parse(html);
     final container = doc.querySelector('.comiis_bodybox') ?? doc.querySelector('#ct') ?? doc.body;
-    final preview = _visibleText(container, limit: 800);
+    final preview = _mallPreview(container);
 
     Element? form;
     for (final candidate in doc.querySelectorAll('form')) {
@@ -6115,55 +6137,120 @@ class ForumRepository {
         break;
       }
     }
-    if (form == null) {
-      return MallCheckout(preview: preview.isEmpty ? (message ?? '') : preview);
+
+    if (form != null) {
+      final formhash = _findFormhash(html);
+      final hasFormhashInput = form.querySelector('input[name="formhash"]') != null;
+      if (formhash.isNotEmpty || hasFormhashInput) {
+        final rawAction = (form.attributes['action'] ?? '').trim();
+        final parsed = _parseSiteForm(form, skipNames: const {'formhash'});
+        return MallCheckout(
+          action: rawAction.isEmpty ? href : _absolute(rawAction),
+          formhash: formhash,
+          hidden: parsed.hidden,
+          fields: parsed.fields,
+          preview: preview,
+        );
+      }
     }
 
-    final rawAction = (form.attributes['action'] ?? '').trim();
-    final action = rawAction.isEmpty ? href : _absolute(rawAction);
-    final formhash = _findFormhash(result.body);
-    final hasFormhashInput = form.querySelector('input[name="formhash"]') != null;
-    if (formhash.isEmpty && !hasFormhashInput) {
-      throw SiteException(message ?? '当前商品暂不可抢购');
+    // 没有可提交的表单，再看有没有「确认购买」这类链接。
+    final confirmHref = _mallConfirmHref(doc);
+    if (confirmHref.isNotEmpty) {
+      return MallCheckout(action: confirmHref, method: 'get', preview: preview);
     }
 
-    final parsed = _parseSiteForm(form, skipNames: const {'formhash'});
-    return MallCheckout(
-      action: action,
-      formhash: formhash,
-      hidden: parsed.hidden,
-      fields: parsed.fields,
-      preview: preview,
+    // 表单存在但缺 formhash，说明站点是在报错（已购买过 / 活动未开始）。
+    if (form != null) {
+      throw SiteException(fallbackMessage ?? '当前商品暂不可抢购');
+    }
+
+    return MallCheckout(preview: preview.isEmpty ? (fallbackMessage ?? '') : preview);
+  }
+
+  /// 确认页正文：去掉「确认购买 / 再逛逛」这类按钮文字，只留商品与金额。
+  String _mallPreview(Element? container) {
+    if (container == null) return '';
+    return _visibleText(
+      container,
+      limit: 800,
+      skip: (element) {
+        // 按钮可能包在 div / span 里，所以不看标签，只看这一段文字是不是纯按钮文案。
+        final label = _clean(element.text);
+        return label.isNotEmpty && MallResult.isNavigationWord(label);
+      },
     );
   }
 
-  /// 提交积分商城下单表单，返回站点结果文本（成功提示 / 卡密等）。
+  /// 找「确认购买」这类链接 / 按钮，取出它最终要访问的地址。
+  String _mallConfirmHref(Document doc) {
+    const labels = ['确认购买', '确认兑换', '确认支付', '确认下单', '提交订单', '立即购买', '立即兑换'];
+    for (final node in doc.querySelectorAll('a[href], button, input')) {
+      final isInput = (node.localName ?? '').toLowerCase() == 'input';
+      final label = _clean(isInput ? (node.attributes['value'] ?? '') : node.text);
+      if (label.isEmpty) continue;
+      if (!labels.any((word) => label == word || label.startsWith(word))) continue;
+      final href = _mallActionHref(node);
+      if (href.isNotEmpty) return href;
+    }
+    return '';
+  }
+
+  String _mallActionHref(Element node) {
+    final href = (node.attributes['href'] ?? '').trim();
+    if (href.isNotEmpty && href != '#' && !href.toLowerCase().startsWith('javascript:')) {
+      return _absolute(href);
+    }
+    final onclick = node.attributes['onclick'] ?? '';
+    if (onclick.isEmpty) return '';
+    final match = RegExp(r"""['"]([^'"]*plugin\.php[^'"]*)['"]""").firstMatch(onclick) ??
+        RegExp(r"""location(?:\.href)?\s*=\s*['"]([^'"]+)['"]""").firstMatch(onclick);
+    final target = (match?.group(1) ?? '').replaceAll('&amp;', '&').trim();
+    if (target.isEmpty || target == '#' || target.toLowerCase().startsWith('javascript:')) {
+      return '';
+    }
+    return _absolute(target);
+  }
+
+  /// 提交积分商城下单，返回站点结果文本（成功提示 / 卡密等）。
   Future<String> submitMallCheckout(
     MallCheckout checkout, {
     Map<String, String> values = const {},
   }) async {
     final uri = Uri.tryParse(checkout.action);
     if (uri == null) throw SiteException('下单地址无效');
-    final result = await _http.post(
-      uri.path.replaceFirst('/', ''),
-      query: uri.queryParameters,
-      form: <String, String>{
-        if (checkout.formhash.isNotEmpty) 'formhash': checkout.formhash,
-        ...checkout.hidden,
-        ...values,
-      },
-      referer: AppConfig.uri('plugin.php', {
-        'id': 'keke_integralmall:keke_integralmall',
-        'mobile': '2',
-      }).toString(),
-    );
+    final referer = AppConfig.uri('plugin.php', {
+      'id': 'keke_integralmall:keke_integralmall',
+      'mobile': '2',
+    }).toString();
+
+    // GET 确认链接的参数已经写在地址里（含 formhash），不能再塞进表单体。
+    final HttpResult result;
+    if (checkout.isLink) {
+      result = await _http.get(
+        uri.path.replaceFirst('/', ''),
+        query: {...uri.queryParameters, ...checkout.hidden, ...values},
+        referer: referer,
+      );
+    } else {
+      result = await _http.post(
+        uri.path.replaceFirst('/', ''),
+        query: uri.queryParameters,
+        form: <String, String>{
+          if (checkout.formhash.isNotEmpty) 'formhash': checkout.formhash,
+          ...checkout.hidden,
+          ...values,
+        },
+        referer: referer,
+      );
+    }
     _ensureOk(result);
     final doc = parser.parse(result.body);
     final message = _pageMessage(doc);
     if (message != null && _looksLikeError(message)) throw SiteException(message);
 
     final container = doc.querySelector('.comiis_bodybox') ?? doc.querySelector('#ct') ?? doc.body;
-    final text = _visibleText(container, limit: 800);
+    final text = _mallPreview(container);
     if (text.isNotEmpty) return text;
     return message ?? '抢购成功';
   }

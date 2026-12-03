@@ -12,6 +12,7 @@ import '../widgets/state_views.dart';
 import 'login_page.dart';
 import '../navigation/app_routes.dart';
 import '../widgets/glass_dialog.dart';
+import '../widgets/mall_summary.dart';
 
 /// 积分商城商品详情（原生，不跳浏览器）。
 class MallProductPage extends StatefulWidget {
@@ -66,40 +67,41 @@ class _MallProductPageState extends State<MallProductPage> {
       if (ok == true) await _buy();
       return;
     }
-    final confirmed = await showGlassDialog<bool>(
-      context: context,
-      builder: (dialogContext) => GlassDialog(
-        title: const Text('确认抢购'),
-        content: Text('${product.title}\n${product.price}，抢购后不支持退换。'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('确认抢购')),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
     final repo = AppState.instance.repo;
     try {
-      // 站点把「抢购」做成确认页，需要先取回表单再提交。
+      // 站点把「抢购」做成确认页：先取回来，看清应付多少、余额多少再决定。
       final checkout = await repo.fetchMallCheckout(product.buyHref);
       if (!mounted) return;
-      if (!checkout.isForm) {
+      // 等用户确认的时候不转圈，否则看起来像卡住了。
+      setState(() => _busy = false);
+
+      // 页面本身就是结果（卡密、余额不足、已售罄），没有可提交的东西。
+      if (checkout.isResult) {
         await _showResult(checkout.preview);
         await _load();
         return;
       }
-      final values = await showSiteFormDialog(
-        context,
-        title: '确认抢购',
-        fields: checkout.fields,
-        description: checkout.preview,
-        confirmText: '确认抢购',
-      );
-      if (values == null || !mounted) return;
-      final result = await repo.submitMallCheckout(checkout, values: values);
+
+      String result;
+      if (checkout.isForm) {
+        final values = await showSiteFormDialog(
+          context,
+          title: '确认抢购',
+          fields: checkout.fields,
+          description: checkout.preview,
+          confirmText: '确认抢购',
+        );
+        if (values == null || !mounted) return;
+        setState(() => _busy = true);
+        result = await repo.submitMallCheckout(checkout, values: values);
+      } else {
+        final confirmed = await _confirmCheckout(checkout);
+        if (confirmed != true || !mounted) return;
+        setState(() => _busy = true);
+        result = await repo.submitMallCheckout(checkout);
+      }
       if (!mounted) return;
       await _showResult(result);
       await _load();
@@ -110,20 +112,64 @@ class _MallProductPageState extends State<MallProductPage> {
     }
   }
 
+  /// 链接式确认页：商品、应付、余额摆清楚，再让人点「确认购买」。
+  Future<bool?> _confirmCheckout(MallCheckout checkout) {
+    final result = MallResult.fromText(
+      checkout.preview,
+      productTitle: _product?.title ?? '',
+    );
+    return showGlassDialog<bool>(
+      context: context,
+      builder: (dialogContext) => GlassDialog(
+        title: const Text('确认抢购'),
+        content: MallSummaryView(result: result),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('再想想')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('确认购买')),
+        ],
+      ),
+    );
+  }
+
   Future<void> _showResult(String text) async {
     if (!mounted) return;
+    final product = _product;
+    final result = MallResult.fromText(text, productTitle: product?.title ?? '');
+    final scheme = Theme.of(context).colorScheme;
+    final canCheckStatus = product != null && product.statusHref.isNotEmpty;
     await showGlassDialog<void>(
       context: context,
       builder: (dialogContext) => GlassDialog(
-        title: const Text('抢购结果'),
-        content: SingleChildScrollView(
-          child: SelectableText(
-            text.isEmpty ? '抢购完成，请查看卡密状态确认。' : text,
-            style: const TextStyle(fontSize: 13, height: 1.6),
-          ),
+        title: Row(
+          children: [
+            Icon(
+              result.failed
+                  ? Icons.error_outline_rounded
+                  : result.succeeded
+                      ? Icons.check_circle_rounded
+                      : Icons.receipt_long_rounded,
+              size: 20,
+              color: result.failed
+                  ? scheme.error
+                  : result.succeeded
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 7),
+            Expanded(child: Text(result.title)),
+          ],
         ),
+        content: MallSummaryView(result: result, fallback: '抢购完成，请查看卡密状态确认。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('关闭')),
+          if (canCheckStatus)
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(dialogContext);
+                _showStatus();
+              },
+              child: const Text('查看卡密'),
+            ),
         ],
       ),
     );
