@@ -115,6 +115,12 @@ class GlassDialog extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final radius = BorderRadius.circular(14);
+    // 按钮字号单独定，但字体跟随主题：直接写 TextStyle 会把全局字体丢掉，
+    // 换成自定义字体的主题时按钮会掉回系统字体。
+    final actionText = (theme.textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 15,
+      fontWeight: FontWeight.w600,
+    );
 
     return Theme(
       data: theme.copyWith(
@@ -125,7 +131,7 @@ class GlassDialog extends StatelessWidget {
             minimumSize: const Size.fromHeight(46),
             padding: const EdgeInsets.symmetric(horizontal: 12),
             shape: RoundedRectangleBorder(borderRadius: radius),
-            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            textStyle: actionText,
           ),
         ),
         filledButtonTheme: FilledButtonThemeData(
@@ -133,7 +139,7 @@ class GlassDialog extends StatelessWidget {
             minimumSize: const Size.fromHeight(46),
             padding: const EdgeInsets.symmetric(horizontal: 12),
             shape: RoundedRectangleBorder(borderRadius: radius),
-            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            textStyle: actionText,
           ),
         ),
       ),

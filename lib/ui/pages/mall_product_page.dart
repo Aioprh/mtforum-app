@@ -12,6 +12,7 @@ import '../widgets/state_views.dart';
 import 'login_page.dart';
 import '../navigation/app_routes.dart';
 import '../widgets/glass_dialog.dart';
+import '../widgets/mall_coupon_view.dart';
 import '../widgets/mall_summary.dart';
 
 /// 积分商城商品详情（原生，不跳浏览器）。
@@ -110,6 +111,8 @@ class _MallProductPageState extends State<MallProductPage> {
         result = await repo.submitMallCheckout(checkout);
       }
       if (!mounted) return;
+      // 弹窗弹出来时底部不该还在转圈，否则看起来像订单没提交完。
+      setState(() => _busy = false);
       await _showResult(result, contextText: contextText);
       await _load();
     } catch (e) {
@@ -194,30 +197,37 @@ class _MallProductPageState extends State<MallProductPage> {
       if (ok != true) return;
     }
     if (!mounted) return;
+    final scheme = Theme.of(context).colorScheme;
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
       final text = await AppState.instance.repo.fetchPluginText(product.statusHref);
       if (!mounted) return;
+      // 内容和弹窗一起出现，底部按钮不该一直转圈。
+      setState(() => _busy = false);
       await showGlassDialog<void>(
         context: context,
         builder: (dialogContext) => GlassDialog(
-          title: const Text('卡密状态'),
-          content: SingleChildScrollView(
-            child: SelectableText(
-              text.isEmpty ? '暂无记录' : text,
-              style: const TextStyle(fontSize: 13, height: 1.6),
-            ),
+          title: Row(
+            children: [
+              Icon(Icons.confirmation_number_outlined, size: 20, color: scheme.primary),
+              const SizedBox(width: 7),
+              const Expanded(child: Text('卡密状态')),
+            ],
           ),
+          content: SingleChildScrollView(child: MallCouponView(text: text)),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('关闭')),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('完成'),
+            ),
           ],
         ),
       );
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e is SiteException ? e.message : '查询失败，请稍后重试')));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _busy) setState(() => _busy = false);
     }
   }
 
@@ -252,13 +262,20 @@ class _MallProductPageState extends State<MallProductPage> {
                         if (product!.image.isNotEmpty)
                           Container(
                             decoration: BoxDecoration(
-                              color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(16),
+                              // 商品图多是白底：用最亮的表面色托住，别让灰底把图片衬脏。
+                              color: scheme.surfaceContainerLowest,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: scheme.outlineVariant.withValues(alpha: 0.5),
+                              ),
                             ),
-                            padding: const EdgeInsets.all(12),
-                            child: AspectRatio(
-                              aspectRatio: 16 / 10,
-                              child: SmartImage(url: product.image, fit: BoxFit.contain),
+                            padding: const EdgeInsets.all(10),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: AspectRatio(
+                                aspectRatio: 16 / 10,
+                                child: SmartImage(url: product.image, fit: BoxFit.contain),
+                              ),
                             ),
                           ),
                         const SizedBox(height: 14),
@@ -330,71 +347,119 @@ class _MallProductPageState extends State<MallProductPage> {
                         if (product.records.isEmpty)
                           const EmptyView(text: '还没有人兑换该商品', icon: Icons.receipt_long_outlined)
                         else
-                          for (final record in product.records) ...[
-                            Material(
-                              color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(12),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        record.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                                      ),
-                                    ),
-                                    if (record.subtitle.isNotEmpty)
-                                      Text(
-                                        record.subtitle,
-                                        style: TextStyle(fontSize: 11, color: scheme.outline),
-                                      ),
-                                  ],
-                                ),
+                          // 记录合成一张卡：独立小方块一行一个，看着像散落的标签。
+                          Container(
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHighest.withValues(alpha: 0.32),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: scheme.outlineVariant.withValues(alpha: 0.35),
                               ),
                             ),
-                            const SizedBox(height: 6),
-                          ],
+                            child: Column(
+                              children: [
+                                for (var i = 0; i < product.records.length; i++) ...[
+                                  if (i > 0)
+                                    Divider(
+                                      height: 1,
+                                      indent: 12,
+                                      endIndent: 12,
+                                      color: scheme.outlineVariant.withValues(alpha: 0.45),
+                                    ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            product.records[i].title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        if (product.records[i].subtitle.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            product.records[i].subtitle,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: scheme.outline,
+                                              fontFeatures: const [FontFeature.tabularFigures()],
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                       ],
                     ),
                   ),
       ),
-      bottomNavigationBar: product == null
-          ? null
-          : SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
-                child: Row(
-                  children: [
-                    if (product.statusHref.isNotEmpty)
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: _busy ? null : _showStatus,
-                          child: const Text('查看卡密状态'),
-                        ),
-                      ),
-                    if (product.statusHref.isNotEmpty) const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: FilledButton.icon(
-                        onPressed: _busy || product.buyHref.isEmpty ? null : _buy,
-                        icon: _busy
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.shopping_cart_checkout_rounded, size: 18),
-                        label: Text(product.buyHref.isEmpty ? '暂不可抢购' : '立即抢购'),
-                      ),
+      bottomNavigationBar: product == null ? null : _bottomBar(context, product),
+    );
+  }
+
+  /// 底部操作栏：左边卡密、右边抢购。
+  ///
+  /// 「查看卡密状态」六个字塞进三分之一宽度会折成两行，按钮被撑高；换成
+  /// 「卡密状态」并锁住单行，再把底栏做成实底 + 顶部分隔线，别让按钮浮在
+  /// 滚动内容上。
+  Widget _bottomBar(BuildContext context, MallProduct product) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(
+          top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.45)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+          child: Row(
+            children: [
+              if (product.statusHref.isNotEmpty) ...[
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy ? null : _showStatus,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 46),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                     ),
-                  ],
+                    child: const Text('卡密状态', maxLines: 1, softWrap: false),
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  onPressed: _busy || product.buyHref.isEmpty ? null : _buy,
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.shopping_cart_checkout_rounded, size: 18),
+                  label: Text(product.buyHref.isEmpty ? '暂不可抢购' : '立即抢购'),
                 ),
               ),
-            ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
