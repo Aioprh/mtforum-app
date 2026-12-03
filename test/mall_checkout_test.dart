@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mt_forum/core/http_session.dart';
 import 'package:mt_forum/data/forum_repository.dart';
 import 'package:mt_forum/data/models.dart';
 
@@ -35,6 +36,47 @@ void main() {
       expect(checkout.preview, isNot(contains('确认购买')));
       expect(checkout.preview, isNot(contains('再逛逛')));
       expect(checkout.preview, contains('本次购买应付 200 金币'));
+    });
+
+    test('show_win 确认弹窗走 ac=xd AJAX 下单', () {
+      const html = '''
+<div class="comiis_bodybox">
+  <p>MT管理器月费卡密（第六十八期）</p>
+  <p>本次购买应付 200 金币</p>
+  <p>当前账户余额：2476 金币</p>
+  <div class="btn"><a href="javascript:;">确认购买</a>
+    <a href="plugin.php?id=keke_integralmall">再逛逛</a></div>
+</div>''';
+
+      final checkout = repo.parseMallCheckout(
+        html,
+        href: 'https://bbs.binmt.cc/plugin.php?id=keke_integralmall:show_win'
+            '&tid=68&ac=xd&formhash=abc12345&mobile=2',
+      );
+
+      expect(checkout.isAjax, isTrue);
+      expect(checkout.tid, 68);
+      expect(checkout.formhash, 'abc12345');
+      expect(checkout.action, contains('show_win'));
+      expect(checkout.preview, isNot(contains('确认购买')));
+    });
+
+    test('确认弹窗缺 formhash 时用详情页的补上', () {
+      const html = '''
+<div class="comiis_bodybox">
+  <p>本次购买应付 30 金币</p>
+  <p>确认购买</p>
+</div>''';
+
+      final checkout = repo.parseMallCheckout(
+        html,
+        href: 'https://bbs.binmt.cc/plugin.php?id=keke_integralmall:show_win&tid=30&ac=xd&mobile=2',
+        fallbackFormhash: 'ff00ee11',
+        fallbackTid: 30,
+      );
+
+      expect(checkout.isAjax, isTrue);
+      expect(checkout.formhash, 'ff00ee11');
     });
 
     test('onclick 跳转的确认按钮也能取出地址', () {
@@ -79,6 +121,25 @@ void main() {
     final checkout = repo.parseMallCheckout(html, href: 'https://bbs.binmt.cc/x.php');
     expect(checkout.isResult, isTrue);
     expect(checkout.preview, contains('MT-1234-5678-9012'));
+  });
+
+  group('下单响应', () {
+    test('err=0 取出站点提示', () {
+      expect(repo.mallAjaxMessage('{"err":0,"msg":"兑换成功","url":""}'), '兑换成功');
+      expect(repo.mallAjaxMessage('{"err":0,"msg":""}'), '抢购成功');
+      expect(repo.mallAjaxMessage(''), '抢购成功');
+    });
+
+    test('err!=0 抛站点提示', () {
+      expect(
+        () => repo.mallAjaxMessage('{"err":1,"msg":"您的金币不足"}'),
+        throwsA(isA<SiteException>().having((e) => e.message, 'message', '您的金币不足')),
+      );
+      expect(
+        () => repo.mallAjaxMessage('{"err":1,"msg":""}'),
+        throwsA(isA<SiteException>()),
+      );
+    });
   });
 
   group('结果摘要', () {

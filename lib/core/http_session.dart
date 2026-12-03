@@ -142,7 +142,12 @@ class HttpSession {
     if (changed) _saveCookies();
   }
 
-  Map<String, String> _headers({String? referer, String? userAgent}) => {
+  Map<String, String> _headers({
+    String? referer,
+    String? userAgent,
+    Map<String, String>? extra,
+  }) =>
+      {
         'User-Agent': userAgent ?? AppConfig.userAgent,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.6',
@@ -150,6 +155,7 @@ class HttpSession {
         'Cache-Control': 'no-cache',
         'Referer': referer ?? AppConfig.base,
         if (_cookies.isNotEmpty) 'Cookie': cookieHeader,
+        ...?extra,
       };
 
   Future<HttpResult> get(
@@ -157,9 +163,17 @@ class HttpSession {
     Map<String, String>? query,
     String? referer,
     String? userAgent,
+    Map<String, String>? headers,
     bool retryWaf = true,
   }) =>
-      _request('GET', AppConfig.uri(url, query), referer: referer, userAgent: userAgent, retryWaf: retryWaf);
+      _request(
+        'GET',
+        AppConfig.uri(url, query),
+        referer: referer,
+        userAgent: userAgent,
+        headers: headers,
+        retryWaf: retryWaf,
+      );
 
   Future<HttpResult> post(
     String url, {
@@ -167,8 +181,16 @@ class HttpSession {
     Map<String, String>? query,
     String? referer,
     String? userAgent,
+    Map<String, String>? headers,
   }) =>
-      _request('POST', AppConfig.uri(url, query), form: form, referer: referer, userAgent: userAgent);
+      _request(
+        'POST',
+        AppConfig.uri(url, query),
+        form: form,
+        referer: referer,
+        userAgent: userAgent,
+        headers: headers,
+      );
 
   /// 上传单个文件（multipart/form-data），用于论坛附件与图片。
   Future<HttpResult> postFile(
@@ -222,13 +244,22 @@ class HttpSession {
     HttpUpload? upload,
     String? referer,
     String? userAgent,
+    Map<String, String>? headers,
     bool retryWaf = true,
   }) async {
     final target = method.toUpperCase() == 'POST' ? stripMobile(uri) : uri;
     uri = target;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final result = await _send(method, uri, form: form, upload: upload, referer: referer, userAgent: userAgent);
+        final result = await _send(
+          method,
+          uri,
+          form: form,
+          upload: upload,
+          referer: referer,
+          userAgent: userAgent,
+          headers: headers,
+        );
         if (WafSolver.isChallenge(result.body)) {
           final cookie = WafSolver.solve(result.body);
           if (cookie != null && cookie.isNotEmpty) {
@@ -268,6 +299,7 @@ class HttpSession {
     HttpUpload? upload,
     String? referer,
     String? userAgent,
+    Map<String, String>? headers,
   }) async {
     var currentMethod = method;
     var currentUri = uri;
@@ -275,7 +307,7 @@ class HttpSession {
     var currentUpload = upload;
 
     for (var hop = 0; hop < 6; hop++) {
-      final requestHeaders = _headers(referer: referer, userAgent: userAgent);
+      final requestHeaders = _headers(referer: referer, userAgent: userAgent, extra: headers);
       final http.BaseRequest request;
       if (currentUpload != null && currentMethod.toUpperCase() == 'POST') {
         final multipart = http.MultipartRequest(currentMethod, currentUri);

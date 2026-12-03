@@ -72,7 +72,11 @@ class _MallProductPageState extends State<MallProductPage> {
     final repo = AppState.instance.repo;
     try {
       // 站点把「抢购」做成确认页：先取回来，看清应付多少、余额多少再决定。
-      final checkout = await repo.fetchMallCheckout(product.buyHref);
+      final checkout = await repo.fetchMallCheckout(
+        product.buyHref,
+        tid: product.tid,
+        formhash: product.formhash,
+      );
       if (!mounted) return;
       // 等用户确认的时候不转圈，否则看起来像卡住了。
       setState(() => _busy = false);
@@ -83,6 +87,9 @@ class _MallProductPageState extends State<MallProductPage> {
         await _load();
         return;
       }
+
+      // 确认页上的金额信息留着，结果弹窗里一起展示。
+      final contextText = checkout.preview;
 
       String result;
       if (checkout.isForm) {
@@ -103,7 +110,7 @@ class _MallProductPageState extends State<MallProductPage> {
         result = await repo.submitMallCheckout(checkout);
       }
       if (!mounted) return;
-      await _showResult(result);
+      await _showResult(result, contextText: contextText);
       await _load();
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e is SiteException ? e.message : '抢购失败，请稍后重试')));
@@ -131,10 +138,12 @@ class _MallProductPageState extends State<MallProductPage> {
     );
   }
 
-  Future<void> _showResult(String text) async {
+  Future<void> _showResult(String text, {String contextText = ''}) async {
     if (!mounted) return;
     final product = _product;
-    final result = MallResult.fromText(text, productTitle: product?.title ?? '');
+    // 结果往往只有一句「兑换成功」，把确认页的应付 / 余额并进来才看得懂。
+    final combined = [contextText, text].where((line) => line.trim().isNotEmpty).join('\n');
+    final result = MallResult.fromText(combined, productTitle: product?.title ?? '');
     final scheme = Theme.of(context).colorScheme;
     final canCheckStatus = product != null && product.statusHref.isNotEmpty;
     await showGlassDialog<void>(

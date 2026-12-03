@@ -744,6 +744,7 @@ class MallCheckout {
     this.fields = const <MagicFormField>[],
     this.preview = '',
     this.method = 'post',
+    this.tid = 0,
   });
 
   /// 提交地址；为空表示该页已是结果页。
@@ -755,15 +756,23 @@ class MallCheckout {
   /// 确认页 / 结果页上的可见文本（商品信息、卡密等）。
   final String preview;
 
-  /// 提交方式。keke_integralmall 的确认页有时不是表单，而是一个
-  /// 「确认购买」的 GET 链接（带 formhash），这时只能按链接走。
+  /// 提交方式：
+  /// - `post`：普通表单；
+  /// - `get`：一个带 formhash 的确认链接；
+  /// - `ajax`：keke_integralmall 的 `show_win` 确认弹窗，下单要 POST JSON 接口。
   final String method;
 
+  /// 商品编号，`ajax` 方式下单时必填。
+  final int tid;
+
   /// 需要填字段的 POST 表单。
-  bool get isForm => action.isNotEmpty && method != 'get';
+  bool get isForm => action.isNotEmpty && method == 'post';
 
   /// 只需点一下的 GET 确认链接。
   bool get isLink => action.isNotEmpty && method == 'get';
+
+  /// 插件确认弹窗，按 `ac=xd` 走 AJAX 下单。
+  bool get isAjax => action.isNotEmpty && method == 'ajax' && tid > 0;
 
   /// 站点已经把结果给出来了，没有可提交的东西。
   bool get isResult => action.isEmpty;
@@ -955,6 +964,7 @@ class MallProduct {
     this.warning = '',
     this.buyHref = '',
     this.statusHref = '',
+    this.formhash = '',
     this.records = const [],
   });
 
@@ -973,6 +983,9 @@ class MallProduct {
   final String warning;
   final String buyHref;
   final String statusHref;
+
+  /// 详情页里的站点 formhash，下单时插件要求的凭据。
+  final String formhash;
   final List<SiteRow> records;
 }
 

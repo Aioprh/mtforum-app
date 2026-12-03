@@ -6084,48 +6084,122 @@ class ForumRepository {
       warning: pick('.item-warning'),
       buyHref: _absolute(doc.querySelector('a.buy-btn')?.attributes['href']),
       statusHref: _absolute(doc.querySelector('a.detail-btn')?.attributes['href']),
+      formhash: _findFormhash(result.body),
       records: records,
     );
   }
 
-  /// 读取积分商城「立即抢购」确认页：返回站点要求的表单、确认链接，或结果文本。
-  Future<MallCheckout> fetchMallCheckout(String href) async {
+  /// 读取积分商城「立即抢购」确认页。
+  ///
+  /// keke_integralmall 的下单不是普通表单，而是两步：
+  /// 1. GET `plugin.php?id=keke_integralmall:show_win&tid=..&ac=xd&formhash=..`
+  ///    拿到确认弹窗（商品 / 应付 / 余额 / 确认购买）；
+  /// 2. 点「确认购买」时 POST `plugin.php?id=keke_integralmall:actions`，
+  ///    带 `formhash / ac=xd / tid / addr`，返回 `{"err":0,"msg":"..."}`。
+  ///
+  /// 旧实现只找 `<form>` 与普通链接，两条都不中，于是把确认弹窗当成结果页
+  /// 展示出来——用户看到「确认购买 / 再逛逛」，却永远买不到。
+  Future<MallCheckout> fetchMallCheckout(
+    String href, {
+    int tid = 0,
+    String formhash = '',
+  }) async {
+    final first = await _fetchMallPage(href);
+    final checkout = parseMallCheckout(
+      first.body,
+      href: href,
+      fallbackMessage: first.message,
+      fallbackFormhash: formhash,
+      fallbackTid: tid,
+    );
+    if (checkout.action.isNotEmpty) return checkout;
+
+    // buy-btn 有时只指向详情页或锚点，按插件约定再取一次确认弹窗。
+    final productId = checkout.tid > 0 ? checkout.tid : tid;
+    var hash = checkout.formhash.isNotEmpty ? checkout.formhash : formhash;
+    // 详情页偶尔是缓存页，没带 formhash；个人中心一定有。
+    if (productId > 0 && hash.isEmpty) hash = await _fetchGlobalFormhash();
+    if (productId <= 0 || hash.isEmpty) return checkout;
+    final popup = 'plugin.php?id=keke_integralmall:show_win'
+        '&tid=$productId&ac=xd&formhash=$hash&mobile=2';
+    if (popup == href) return checkout;
+    try {
+      final second = await _http.get(popup);
+      _ensureOk(second);
+      final retry = parseMallCheckout(
+        second.body,
+        href: AppConfig.uri(popup).toString(),
+        fallbackFormhash: hash,
+        fallbackTid: productId,
+      );
+      if (retry.action.isNotEmpty) return retry;
+    } catch (_) {
+      // 兜底页取不到就沿用第一次的结果（可能确实是「已售罄」）。
+    }
+    return checkout;
+  }
+
+  /// 站点级 formhash：登录后任意页面都有，个人中心最稳。
+  Future<String> _fetchGlobalFormhash() async {
+    try {
+      final result = await _http.get('home.php', query: {'mod': 'spacecp', 'mobile': '2'});
+      return _findFormhash(result.body);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<({String body, String? message})> _fetchMallPage(String href) async {
     final uri = Uri.tryParse(href);
     if (uri == null) throw SiteException('链接无效');
     final result = await _http.get(uri.path.replaceFirst('/', ''), query: uri.queryParameters);
     _ensureOk(result);
     final doc = parser.parse(result.body);
-
-    if (doc.querySelector('form[action*="logging"]') != null || doc.querySelector('#loginform') != null) {
+    if (doc.querySelector('form[action*="logging"]') != null ||
+        doc.querySelector('#loginform') != null) {
       throw SiteException('登录状态已失效，请重新登录');
     }
-
     final message = _pageMessage(doc);
     if (message != null && _looksLikeError(message)) throw SiteException(message);
-
-    return parseMallCheckout(
-      result.body,
-      href: href,
-      fallbackMessage: message,
-    );
+    return (body: result.body, message: message);
   }
 
   /// 解析确认页。公开给单元测试。
   ///
-  /// 三种形态都要认：
-  /// 1. 带 formhash 的表单（POST）；
-  /// 2. 一个「确认购买」的 GET 链接（keke_integralmall 常见，之前只找表单，
-  ///    结果把确认页当成结果页弹了出来）；
-  /// 3. 页面本身就是结果（卡密、余额不足等）。
+  /// 四种形态都要认：
+  /// 1. `show_win` 确认弹窗（AJAX 下单，`ac=xd`）；
+  /// 2. 带 formhash 的普通表单（POST）；
+  /// 3. 一个「确认购买」的 GET 链接；
+  /// 4. 页面本身就是结果（卡密、余额不足等）。
   @visibleForTesting
   MallCheckout parseMallCheckout(
     String html, {
     required String href,
     String? fallbackMessage,
+    String fallbackFormhash = '',
+    int fallbackTid = 0,
   }) {
     final doc = parser.parse(html);
+    final uri = Uri.tryParse(href);
+    final query = uri?.queryParameters ?? const <String, String>{};
     final container = doc.querySelector('.comiis_bodybox') ?? doc.querySelector('#ct') ?? doc.body;
     final preview = _mallPreview(container);
+
+    final tid = _mallTid(doc, query, fallbackTid);
+    var formhash = _findFormhash(html);
+    if (formhash.isEmpty) formhash = (query['formhash'] ?? '').trim();
+    if (formhash.isEmpty) formhash = fallbackFormhash;
+
+    // 插件确认弹窗：页面上只有「确认购买」，点了走 AJAX，没有可提交的 form。
+    if (_isMallPopup(href, query) && tid > 0 && formhash.isNotEmpty) {
+      return MallCheckout(
+        action: href,
+        method: 'ajax',
+        formhash: formhash,
+        tid: tid,
+        preview: preview,
+      );
+    }
 
     Element? form;
     for (final candidate in doc.querySelectorAll('form')) {
@@ -6139,7 +6213,6 @@ class ForumRepository {
     }
 
     if (form != null) {
-      final formhash = _findFormhash(html);
       final hasFormhashInput = form.querySelector('input[name="formhash"]') != null;
       if (formhash.isNotEmpty || hasFormhashInput) {
         final rawAction = (form.attributes['action'] ?? '').trim();
@@ -6149,6 +6222,7 @@ class ForumRepository {
           formhash: formhash,
           hidden: parsed.hidden,
           fields: parsed.fields,
+          tid: tid,
           preview: preview,
         );
       }
@@ -6157,7 +6231,7 @@ class ForumRepository {
     // 没有可提交的表单，再看有没有「确认购买」这类链接。
     final confirmHref = _mallConfirmHref(doc);
     if (confirmHref.isNotEmpty) {
-      return MallCheckout(action: confirmHref, method: 'get', preview: preview);
+      return MallCheckout(action: confirmHref, method: 'get', formhash: formhash, tid: tid, preview: preview);
     }
 
     // 表单存在但缺 formhash，说明站点是在报错（已购买过 / 活动未开始）。
@@ -6165,7 +6239,29 @@ class ForumRepository {
       throw SiteException(fallbackMessage ?? '当前商品暂不可抢购');
     }
 
-    return MallCheckout(preview: preview.isEmpty ? (fallbackMessage ?? '') : preview);
+    return MallCheckout(
+      preview: preview.isEmpty ? (fallbackMessage ?? '') : preview,
+      formhash: formhash,
+      tid: tid,
+    );
+  }
+
+  bool _isMallPopup(String href, Map<String, String> query) {
+    if ((query['ac'] ?? '') == 'xd') return true;
+    if (href.contains('show_win')) return true;
+    return href.contains('keke_integralmall') && href.contains('ac=xd');
+  }
+
+  int _mallTid(Document doc, Map<String, String> query, int fallback) {
+    final fromQuery = int.tryParse(query['tid'] ?? '');
+    if (fromQuery != null && fromQuery > 0) return fromQuery;
+    for (final input in doc.querySelectorAll('input[name="tid"]')) {
+      final value = int.tryParse(input.attributes['value'] ?? '');
+      if (value != null && value > 0) return value;
+    }
+    final html = doc.body?.innerHtml ?? '';
+    final match = RegExp(r'[?&](?:amp;)?tid=(\d+)').firstMatch(html);
+    return int.tryParse(match?.group(1) ?? '') ?? fallback;
   }
 
   /// 确认页正文：去掉「确认购买 / 再逛逛」这类按钮文字，只留商品与金额。
@@ -6217,6 +6313,24 @@ class ForumRepository {
     MallCheckout checkout, {
     Map<String, String> values = const {},
   }) async {
+    // keke_integralmall 的确认弹窗走 AJAX：表单字段固定，结果是 JSON。
+    if (checkout.isAjax) {
+      final result = await _http.post(
+        'plugin.php?id=keke_integralmall:actions',
+        form: <String, String>{
+          'formhash': checkout.formhash,
+          'ac': 'xd',
+          'tid': '${checkout.tid}',
+          'addr': '',
+          ...values,
+        },
+        referer: checkout.action,
+        headers: const {'X-Requested-With': 'XMLHttpRequest'},
+      );
+      _ensureOk(result);
+      return mallAjaxMessage(result.body);
+    }
+
     final uri = Uri.tryParse(checkout.action);
     if (uri == null) throw SiteException('下单地址无效');
     final referer = AppConfig.uri('plugin.php', {
@@ -6253,6 +6367,30 @@ class ForumRepository {
     final text = _mallPreview(container);
     if (text.isNotEmpty) return text;
     return message ?? '抢购成功';
+  }
+
+  /// 解析 `keke_integralmall:actions` 的 JSON 响应。公开给单元测试。
+  @visibleForTesting
+  String mallAjaxMessage(String body) {
+    final text = body.trim();
+    if (text.isEmpty) return '抢购成功';
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map) {
+        final err = int.tryParse('${decoded['err'] ?? 1}') ?? 1;
+        final msg = '${decoded['msg'] ?? ''}'.trim();
+        if (err != 0) throw SiteException(msg.isEmpty ? '抢购失败，请稍后重试' : msg);
+        return msg.isEmpty ? '抢购成功' : msg;
+      }
+    } on FormatException {
+      // 不是 JSON：可能被 WAF 或登录页截胡，按普通页面再解析一次。
+    }
+    final doc = parser.parse(body);
+    final message = _pageMessage(doc);
+    if (message != null && _looksLikeError(message)) throw SiteException(message);
+    final container = doc.querySelector('.comiis_bodybox') ?? doc.querySelector('#ct') ?? doc.body;
+    final preview = _mallPreview(container);
+    return preview.isNotEmpty ? preview : (message ?? '抢购成功');
   }
 
   /// 读取插件操作页的正文文本（例如查看卡密状态）。
