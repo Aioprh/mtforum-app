@@ -125,6 +125,80 @@ void main() {
       });
     });
 
+    test('扣积分附件：跟随 attachcredit 提示页里的 ck 下载链接', () async {
+      final requested = <String>[];
+      await withLocalServer((req) async {
+        requested.add(req.uri.toString());
+        final query = req.uri.queryParameters;
+        if (query['mod'] == 'attachment' && query['ck'] == null) {
+          // Discuz 对扣积分附件会先 302 到扣积分跳转页。
+          req.response.statusCode = 302;
+          req.response.headers.set(
+            'Location',
+            'forum.php?mod=misc&action=attachcredit&aid=888&formhash=fh123',
+          );
+        } else if (query['action'] == 'attachcredit') {
+          req.response.headers.contentType = ContentType.html;
+          req.response.write('''
+<!DOCTYPE html><html><head><title>提示信息 - MT论坛</title></head><body>
+<div id="loading">数据加载中...</div>
+<div class="jump_c">
+  <p>您的 金币 -1 ，现在将开始下载“逗音小能手复活.txt”</p>
+  <p><a href="forum.php?mod=attachment&amp;aid=ODY4fGFiY2R8MTIzfDB8MA&amp;ck=abcdef12&amp;mobile=2" class="grey">如果您的浏览器没有自动跳转，请点击此链接</a></p>
+</div>
+<div class="user">1 Aiopr·皇者 Lv.6</div>
+</body></html>''');
+        } else if (query['ck'] == 'abcdef12') {
+          req.response.headers.contentType = ContentType.binary;
+          req.response.headers.set(
+            'Content-Disposition',
+            "attachment; filename*=UTF-8''%E9%80%97%E9%9F%B3%E5%B0%8F%E8%83%BD%E6%89%8B%E5%A4%8D%E6%B4%BB.txt",
+          );
+          req.response.add(utf8.encode('discuz-credit-ok'));
+        } else {
+          req.response.statusCode = 404;
+        }
+        await req.response.close();
+      }, (port) async {
+        HttpSession.instance.setCookie('test_auth', 'token123');
+        final record = await DownloadManager.instance.download(
+          'https://bbs.binmt.cc/forum.php?mod=attachment&aid=k8k4fGFiY2R8MTIzfDB8MA',
+        );
+        expect(record.status, 'completed');
+        expect(record.name, '逗音小能手复活.txt');
+        expect(await File(record.path).readAsString(), 'discuz-credit-ok');
+        expect(requested.length, greaterThanOrEqualTo(3));
+      });
+    });
+
+    test('提示页用 JS 跳转也能跟随到真实附件', () async {
+      await withLocalServer((req) async {
+        final query = req.uri.queryParameters;
+        if (query['mod'] == 'attachment' && query['ck'] == null) {
+          req.response.headers.contentType = ContentType.html;
+          req.response.write('''
+<html><head><title>提示信息 - MT论坛</title></head><body>
+<div class="jump_c"><p>您的 金币 -1 ，现在将开始下载“demo.bin”</p></div>
+<script type="text/javascript">
+  setTimeout("window.location.href ='forum.php?mod=attachment&aid=jsAid&ck=jsck99&mobile=2';", 3000);
+</script></body></html>''');
+        } else if (query['ck'] == 'jsck99') {
+          req.response.headers.contentType = ContentType.binary;
+          req.response.headers.set('Content-Disposition', 'attachment; filename="demo.bin"');
+          req.response.add(utf8.encode('js-redirect-ok'));
+        } else {
+          req.response.statusCode = 404;
+        }
+        await req.response.close();
+      }, (port) async {
+        final record = await DownloadManager.instance.download(
+          'https://bbs.binmt.cc/forum.php?mod=attachment&aid=jsAid',
+        );
+        expect(record.name, 'demo.bin');
+        expect(await File(record.path).readAsString(), 'js-redirect-ok');
+      });
+    });
+
     test('遇到 acw_sc__v2 挑战自动求解 Cookie 后重试', () async {
       var sawSolvedCookie = false;
       HttpSession.instance.removeCookie('acw_sc__v2');

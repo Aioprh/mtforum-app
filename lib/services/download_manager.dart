@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app_config.dart';
+import '../core/forum_link.dart';
 import '../core/http_session.dart';
 import '../core/waf_solver.dart';
 
@@ -357,6 +358,7 @@ class DownloadManager extends ChangeNotifier {
   }) async {
     var currentUri = initialUri;
     var wafRetries = 0;
+    var htmlRedirects = 0;
     for (var attempt = 0; attempt < 10; attempt++) {
       final request = await client.getUrl(currentUri);
       request.followRedirects = false;
@@ -438,7 +440,19 @@ class DownloadManager extends ChangeNotifier {
             initial.add(iterator.current);
           }
           await iterator.cancel();
-          final message = _extractHtmlMessage(utf8.decode(initial.toBytes(), allowMalformed: true));
+          final html = utf8.decode(initial.toBytes(), allowMalformed: true);
+          // Discuz 扣积分附件：先 302 到 misc&action=attachcredit 的「提示信息」
+          // 跳转页（此时服务端已扣积分），页面里带 ck 签名的链接才是真正的附件
+          // 地址，必须顺着跳过去，不能把跳转页当成失败提示。
+          if (htmlRedirects < 5) {
+            final next = _findHtmlDownloadRedirect(html, currentUri);
+            if (next != null && next.toString() != currentUri.toString()) {
+              htmlRedirects++;
+              currentUri = next;
+              continue;
+            }
+          }
+          final message = _extractHtmlMessage(html);
           throw HttpException(message, uri: currentUri);
         }
 
@@ -472,17 +486,91 @@ class DownloadManager extends ChangeNotifier {
     }
   }
 
+  /// 从 Discuz 的「提示信息」跳转页里找出真正的附件下载地址。
+  ///
+  /// 扣积分附件会先跳到 `misc&action=attachcredit` 页面，页面里既有带 `ck`
+  /// 签名的 `<a href="forum.php?mod=attachment...">` 链接，也可能用 JS 或
+  /// meta refresh 跳转，这里都兼容。
+  Uri? _findHtmlDownloadRedirect(String html, Uri currentUri) {
+    final candidates = <String>[];
+    for (final match in RegExp(
+      r'''<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''',
+      caseSensitive: false,
+    ).allMatches(html)) {
+      candidates.add(match.group(1) ?? match.group(2) ?? match.group(3) ?? '');
+    }
+    for (final pattern in <RegExp>[
+      RegExp(r'''(?:window\.)?location\.href\s*=\s*\\?['"]([^'"\\]+)''', caseSensitive: false),
+      RegExp(r'''location\.(?:replace|assign)\(\s*\\?['"]([^'"\\]+)''', caseSensitive: false),
+      RegExp(
+        r'''<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"'\s>]+)''',
+        caseSensitive: false,
+      ),
+    ]) {
+      for (final match in pattern.allMatches(html)) {
+        candidates.add(match.group(1) ?? '');
+      }
+    }
+    for (final raw in candidates) {
+      final href = _decodeHtmlEntities(raw).trim();
+      if (href.isEmpty || href.startsWith('#') || href.toLowerCase().startsWith('javascript:')) {
+        continue;
+      }
+      final uri = currentUri.resolve(href);
+      if (!isAttachmentDownloadUrl(uri.toString())) continue;
+      if (uri.toString() == currentUri.toString()) continue;
+      return uri;
+    }
+    return null;
+  }
+
+  /// 解码常见的 HTML 实体（含数字实体），用于提取跳转链接和错误文案。
+  static String _decodeHtmlEntities(String input) {
+    if (!input.contains('&')) return input;
+    final named = input
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'");
+    return named
+        .replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+          final code = int.tryParse(m.group(1)!, radix: 16);
+          return code == null ? m.group(0)! : String.fromCharCode(code);
+        })
+        .replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+          final code = int.tryParse(m.group(1)!);
+          return code == null ? m.group(0)! : String.fromCharCode(code);
+        });
+  }
+
   /// 从下载失败返回的 HTML 提示页里挑出一句能看懂的原因。
   static String _extractHtmlMessage(String html) {
-    final cleaned = html
-        .replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), ' ')
-        .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), ' ')
-        .replaceAll(RegExp(r'<[^>]+>'), ' ')
-        .replaceAll('&nbsp;', ' ')
+    String clean(String source) => _decodeHtmlEntities(source
+            .replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), ' ')
+            .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), ' ')
+            .replaceAll(RegExp(r'<[^>]+>'), ' '))
+        // 模板加载占位、控制字符和防采集插件塞的私用区乱码不进入错误提示。
+        .replaceAll(RegExp(r'[\u0000-\u0008\u000b-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\ue000-\uf8ff]'), '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+
+    // 优先取 Discuz 提示框正文，避免把页面标题、「数据加载中」占位和用户信息栏
+    // 一起塞进错误提示里。
+    String? box;
+    final boxMatch = RegExp(
+      r'''<(?:div|p|dt)\b[^>]*(?:id\s*=\s*["']messagetext["']|class\s*=\s*["'][^"']*(?:jump_c|alert_info|alert_error)[^"']*["'])[^>]*>([\s\S]*?)</(?:div|p|dt)>''',
+      caseSensitive: false,
+    ).firstMatch(html);
+    if (boxMatch != null) {
+      final text = clean(boxMatch.group(1)!);
+      if (text.isNotEmpty) box = text;
+    }
+    final cleaned = box ?? clean(html);
     final match = RegExp(
-      r'(您需要登录[^。]{0,40}|请先登录[^。]{0,40}|没有权限[^。]{0,40}|无权[^。]{0,40}|积分不足[^。]{0,40}|金币不足[^。]{0,40}|附件不存在[^。]{0,40}|抱歉[，,][^。]{0,60})',
+      r'(您需要登录[^。]{0,40}|请先登录[^。]{0,40}|没有权限[^。]{0,40}|无权[^。]{0,40}|积分不足[^。]{0,40}|金币不足[^。]{0,40}|附件不存在[^。]{0,40}|请不要从外部链接[^。]{0,40}|抱歉[，,]?[^。]{0,60})',
     ).firstMatch(cleaned);
     final reason = match?.group(0) ?? (cleaned.length > 60 ? cleaned.substring(0, 60) : cleaned);
     if (reason.isEmpty) {
