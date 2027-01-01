@@ -1,3 +1,4 @@
+import 'dart:io' show HttpException;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -10,8 +11,10 @@ import '../../core/app_config.dart';
 import '../../core/code_block.dart';
 import '../../core/forum_link.dart';
 import '../../core/http_session.dart';
+import '../../core/native_bridge.dart';
 import '../../core/page_message.dart';
 import '../../core/video_link.dart';
+import '../../services/download_manager.dart';
 import '../../state/app_state.dart';
 import '../pages/board_threads_page.dart';
 import '../pages/image_viewer_page.dart';
@@ -74,6 +77,7 @@ class PostHtmlView extends StatefulWidget {
 
 class _PostHtmlViewState extends State<PostHtmlView> {
   final List<GestureRecognizer> _recognizers = <GestureRecognizer>[];
+  final Set<String> _activeDownloads = <String>{};
   List<Widget>? _cache;
 
   /// 正文按块分批上屏，见 [_blocksPerChunk]。
@@ -337,6 +341,19 @@ class _PostHtmlViewState extends State<PostHtmlView> {
       if (tag == 'br') {
         if (inline.isNotEmpty) inline.add(const TextSpan(text: '\n'));
         continue;
+      }
+      // 文件附件卡片：克米手机模板的附件卡是一个包了文件类型小图标 <img>
+      // 和多行说明文字的 <a href="forum.php?mod=attachment&aid=…">。
+      // 必须先于下面「带 img 的 a」分支拦截，否则图标会被当成正文大图铺开，
+      // 文件名和大小说明退化成纯文本，怎么点都下载不了。
+      if (tag == 'a') {
+        final href = (node.attributes['href'] ?? '').replaceAll('&amp;', '&');
+        final url = href.isEmpty ? '' : AppConfig.uri(href).toString();
+        if (_isFileAttachmentCard(node, url)) {
+          flush();
+          widgets.add(_attachmentCard(context, node, url));
+          continue;
+        }
       }
       // 附件图片常被 <a> 包裹，整块渲染，避免被当成行内元素丢掉。
       if (tag == 'a' && node.querySelector('img') != null) {
@@ -1627,7 +1644,200 @@ class _PostHtmlViewState extends State<PostHtmlView> {
     return spans;
   }
 
+  /// 判断 `<a>` 是不是「文件附件卡片」，而不是包裹正文大图的图片链接。
+  bool _isFileAttachmentCard(dom.Element anchor, String url) {
+    if (!isAttachmentDownloadUrl(url)) return false;
+    final text = anchor.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    // 含下载次数/大小/上传时间等元信息，必然是文件附件。
+    if (RegExp(r'(下载次数|下载积分|下载附件|上传|Bytes|\d+(?:\.\d+)?\s*(?:KB|MB|GB|B)\b)', caseSensitive: false).hasMatch(text)) {
+      return true;
+    }
+    // 非图片扩展名的文件名（.txt / .apk / .zip 等）也按文件附件处理。
+    if (RegExp(r'\.(?:txt|apk|zip|rar|7z|tar|gz|bz2|pdf|docx?|xlsx?|pptx?|mp3|wav|jar|so|dex|py|lua|json|cfg|ini|bin|dat)\b', caseSensitive: false).hasMatch(text)) {
+      return true;
+    }
+    final imgSrc = anchor.querySelector('img')?.attributes['src'] ?? '';
+    // 模板自带的文件类型小图标（filetype/*.gif 等）只在附件卡片里出现。
+    if (imgSrc.contains('filetype') || imgSrc.contains('file_type')) return true;
+    return false;
+  }
+
+  /// 把附件卡片里的文字按块/<br> 拆成干净的行（忽略图标 <img> 的 alt）。
+  List<String> _attachmentLines(dom.Element anchor) {
+    final buf = StringBuffer();
+    void walk(dom.Node n) {
+      if (n is dom.Text) {
+        final raw = n.text;
+        // 标签之间的换行空白也是分隔符，避免两个相邻 <span> 连成一行。
+        buf.write(raw.trim().isEmpty && raw.contains('\n') ? '\n' : raw.replaceAll(RegExp(r'\s+'), ' '));
+        return;
+      }
+      if (n is! dom.Element) return;
+      final tag = n.localName ?? '';
+      if (_isSkippedTag(tag) || tag == 'img') return;
+      if (tag == 'br') {
+        buf.write('\n');
+        return;
+      }
+      final block = _isBlockTag(tag) || tag == 'span' && n.querySelector('br') != null;
+      if (block) buf.write('\n');
+      for (final child in n.nodes) {
+        walk(child);
+      }
+      if (block) buf.write('\n');
+    }
+    for (final child in anchor.nodes) {
+      walk(child);
+    }
+    return buf
+        .toString()
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+  }
+
+  Widget _attachmentCard(BuildContext context, dom.Element anchor, String url) {
+    final scheme = Theme.of(context).colorScheme;
+    final lines = _attachmentLines(anchor);
+    // 优先挑带扩展名的一行当文件名（跳过「昨天 22:54上传」这种行）；
+    // 若文件名后面跟了上传时间，只截取文件名那一段。
+    String title = lines.isEmpty ? '附件' : lines.first;
+    for (final line in lines) {
+      final m = RegExp(r'([\w\-\u4e00-\u9fa5（）()\[\]【】.]+\.[A-Za-z0-9]{1,6})(?:\s|$)').firstMatch(line);
+      if (m != null && !RegExp(r'^(?:昨天|今天|前天|\d{4}[-/])').hasMatch(line)) {
+        title = m.group(1)!;
+        break;
+      }
+    }
+    final meta = lines.where((line) => line != title).join('  ');
+    return Padding(
+      padding: EdgeInsets.only(bottom: _blockGap),
+      child: Material(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _downloadAttachment(context, url, fileName: title),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(_fileIcon(title), size: 30, color: scheme.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      if (meta.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          meta,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(Icons.download_rounded, size: 22, color: scheme.primary),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  IconData _fileIcon(String name) {
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    return switch (ext) {
+      'apk' || 'jar' => Icons.android_rounded,
+      'zip' || 'rar' || '7z' || 'tar' || 'gz' || 'bz2' => Icons.archive_outlined,
+      'pdf' => Icons.picture_as_pdf_outlined,
+      'txt' || 'md' || 'log' || 'doc' || 'docx' => Icons.description_outlined,
+      'xls' || 'xlsx' || 'csv' => Icons.table_chart_outlined,
+      'mp3' || 'wav' || 'flac' || 'm4a' => Icons.audio_file_outlined,
+      'mp4' || 'mkv' || 'avi' || 'mov' => Icons.video_file_outlined,
+      _ => Icons.insert_drive_file_outlined,
+    };
+  }
+
+  /// 原生下载附件：走 `DownloadManager`（自带登录 Cookie、WAF 校验与文件名解析）。
+  Future<void> _downloadAttachment(BuildContext context, String url, {String? fileName}) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (!_activeDownloads.add(url)) {
+      messenger?.showSnackBar(const SnackBar(content: Text('该附件正在下载中')));
+      return;
+    }
+    final label = fileName?.trim().isNotEmpty == true ? fileName!.trim() : '附件';
+    messenger?.showSnackBar(
+      SnackBar(content: Text('开始下载：$label'), duration: const Duration(seconds: 2)),
+    );
+    try {
+      final record = await DownloadManager.instance.download(
+        url,
+        suggestedFilename: fileName,
+        headers: {'Referer': AppConfig.base},
+      );
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('下载完成：${record.name}'),
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(
+            label: '打开',
+            onPressed: () async {
+              final error = await NativeBridge.openDownloadedFile(
+                record.path,
+                name: record.name,
+              );
+              if (error != null) {
+                messenger.showSnackBar(
+                  SnackBar(content: Text('$error（可到「我的 → 下载管理」中打开）')),
+                );
+              }
+            },
+          ),
+        ),
+      );
+    } catch (e) {
+      final msg = e is HttpException ? e.message : e.toString();
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('下载失败：$msg'),
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    } finally {
+      _activeDownloads.remove(url);
+    }
+  }
+
   Future<void> _openLink(BuildContext context, String url) async {
+    // 附件下载链接直接在原生层下载；丢进内置浏览器会因 WebView 缺登录 Cookie
+    // 而打开「请先登录」网页，或者下出一个名为 forum.php 的文件。
+    if (isAttachmentDownloadUrl(url)) {
+      await _downloadAttachment(context, url);
+      return;
+    }
+
     // 视频链接统一进应用内播放，不再丢给系统浏览器。
     final video = parseVideoLink(url);
     if (video != null) {

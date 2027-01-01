@@ -105,3 +105,18 @@ final class UserLink extends ForumLink {
 
   final int uid;
 }
+
+/// 站内附件下载地址：`forum.php?mod=attachment&aid=…`。
+///
+/// 这类链接不能用内置浏览器打开（Android WebView 经常忽略 URLRequest 里塞的
+/// Cookie，未登录就会返回「请先登录」网页），应当直接交给原生下载器。
+bool isAttachmentDownloadUrl(String raw) {
+  final text = raw.trim().replaceAll('&amp;', '&');
+  if (text.isEmpty) return false;
+  var uri = Uri.tryParse(text);
+  if (uri == null) return false;
+  if (!uri.hasScheme) uri = AppConfig.uri(text);
+  if (!AppConfig.isForumHost(uri.host)) return false;
+  return uri.queryParameters['mod'] == 'attachment' &&
+      (uri.queryParameters['aid'] ?? '').trim().isNotEmpty;
+}

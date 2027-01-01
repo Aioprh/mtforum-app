@@ -37,12 +37,43 @@ class _InternalBrowserPageState extends State<InternalBrowserPage> {
   /// 不这么做的话，手势一滑就把整个浏览器页关掉，站内点进去的三四层链接
   /// 全丢，得重新打开。
   bool _canGoBack = false;
+  bool _cookiesSynced = false;
 
   @override
   void initState() {
     super.initState();
     _url = widget.url;
     _title = widget.title;
+    unawaited(_syncCookiesToWebView());
+  }
+
+  /// 原生 HttpSession 的登录 Cookie 同步进 WebView 的 CookieManager。
+  ///
+  /// Android WebView 会忽略 `URLRequest.headers` 里塞的 `Cookie`（只认
+  /// CookieManager），不同步就会出现原生已登录、内置浏览器却显示未登录。
+  Future<void> _syncCookiesToWebView() async {
+    try {
+      final raw = HttpSession.instance.cookieHeader;
+      if (raw.isNotEmpty) {
+        final manager = CookieManager.instance();
+        for (final part in raw.split(';')) {
+          final eq = part.indexOf('=');
+          if (eq <= 0) continue;
+          final name = part.substring(0, eq).trim();
+          final value = part.substring(eq + 1).trim();
+          if (name.isEmpty || value.isEmpty) continue;
+          await manager.setCookie(
+            url: WebUri(AppConfig.base),
+            name: name,
+            value: value,
+            path: '/',
+          );
+        }
+      }
+    } catch (_) {
+      // Cookie 同步失败时照常尝试打开页面。
+    }
+    if (mounted) setState(() => _cookiesSynced = true);
   }
 
   Future<void> _openExternal() async {
@@ -101,16 +132,23 @@ class _InternalBrowserPageState extends State<InternalBrowserPage> {
     }
     try {
       final cookies = await CookieManager.instance().getCookies(url: WebUri(rawUrl));
-      final webCookieHeader = cookies.map((cookie) => '${cookie.name}=${cookie.value}').join('; ');
+      final merged = <String, String>{
+        for (final cookie in cookies) cookie.name: cookie.value,
+      };
+      // 原生会话 Cookie 优先覆盖：WebView 里可能残留过期的匿名会话。
+      for (final part in HttpSession.instance.cookieHeader.split(';')) {
+        final eq = part.indexOf('=');
+        if (eq <= 0) continue;
+        merged[part.substring(0, eq).trim()] = part.substring(eq + 1).trim();
+      }
+      final mergedHeader = merged.entries.map((e) => '${e.key}=${e.value}').join('; ');
       final record = await DownloadManager.instance.download(
         rawUrl,
         suggestedFilename: suggestedFilename,
         headers: {
           'User-Agent': (userAgent?.trim().isNotEmpty ?? false) ? userAgent!.trim() : AppConfig.userAgent,
           'Referer': _url,
-          if (webCookieHeader.isNotEmpty) 'Cookie': webCookieHeader,
-          if (webCookieHeader.isEmpty && HttpSession.instance.cookieHeader.isNotEmpty && uri.host == Uri.parse(AppConfig.base).host)
-            'Cookie': HttpSession.instance.cookieHeader,
+          if (mergedHeader.isNotEmpty) 'Cookie': mergedHeader,
         },
       );
       if (mounted) {
@@ -194,7 +232,9 @@ class _InternalBrowserPageState extends State<InternalBrowserPage> {
       body: Column(children: [
         if (_loading) LinearProgressIndicator(value: _progress == 0 ? null : _progress / 100, minHeight: 2),
         Expanded(
-          child: InAppWebView(
+          child: !_cookiesSynced
+              ? const Center(child: CircularProgressIndicator())
+              : InAppWebView(
             initialUrlRequest: URLRequest(
               url: WebUri(widget.url),
               headers: {

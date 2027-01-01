@@ -31,6 +31,21 @@ class NativeBridge {
     }
   }
 
+  /// 用系统应用打开一个已下载的文件；成功返回 null，失败返回原因文案。
+  static Future<String?> openDownloadedFile(String path, {String name = ''}) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openDownloadedFile', {
+        'path': path,
+        'name': name.isEmpty ? path.split('/').last : name,
+      });
+      return ok == true ? null : '打开失败';
+    } on PlatformException catch (e) {
+      return e.message ?? '没有找到可打开此文件的应用';
+    } catch (e) {
+      return '打开失败：$e';
+    }
+  }
+
   static Future<bool> shareText(String text) async {
     try {
       await _channel.invokeMethod<bool>('shareText', {'text': text});
