@@ -199,6 +199,45 @@ void main() {
       });
     });
 
+    test('遇到新版滑块验证页时触发验证并带放行 Cookie 重试下载', () async {
+      var captchaServed = 0;
+      await withLocalServer((req) async {
+        final cookie = req.headers.value('cookie') ?? '';
+        if (cookie.contains('waf_pass=ok')) {
+          req.response.headers.contentType = ContentType.binary;
+          req.response.headers.set('Content-Disposition', 'attachment; filename="after-captcha.txt"');
+          req.response.add(utf8.encode('captcha-passed-content'));
+        } else {
+          captchaServed++;
+          req.response.headers.contentType = ContentType.html;
+          req.response.write('''
+<!doctypehtml><meta charset="UTF-8"><title></title>
+<div id="captcha-element"></div>
+<textarea id="renderData" style="display:none">var requestInfo = {"type":"GET","token":"t","sceneId":"s"};</textarea>
+<script src="//o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
+''');
+        }
+        await req.response.close();
+      }, (port) async {
+        HttpSession.instance.verificationHandler = () async {
+          HttpSession.instance.setCookie('waf_pass', 'ok');
+          return true;
+        };
+        try {
+          final record = await DownloadManager.instance.download(
+            'https://bbs.binmt.cc/forum.php?mod=attachment&aid=cap1',
+          );
+          expect(record.status, 'completed');
+          expect(record.name, 'after-captcha.txt');
+          expect(await File(record.path).readAsString(), 'captcha-passed-content');
+          expect(captchaServed, 1);
+        } finally {
+          HttpSession.instance.verificationHandler = null;
+          HttpSession.instance.removeCookie('waf_pass');
+        }
+      });
+    });
+
     test('遇到 acw_sc__v2 挑战自动求解 Cookie 后重试', () async {
       var sawSolvedCookie = false;
       HttpSession.instance.removeCookie('acw_sc__v2');

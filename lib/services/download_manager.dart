@@ -359,6 +359,7 @@ class DownloadManager extends ChangeNotifier {
     var currentUri = initialUri;
     var wafRetries = 0;
     var htmlRedirects = 0;
+    var captchaRetries = 0;
     for (var attempt = 0; attempt < 10; attempt++) {
       final request = await client.getUrl(currentUri);
       request.followRedirects = false;
@@ -441,6 +442,23 @@ class DownloadManager extends ChangeNotifier {
           }
           await iterator.cancel();
           final html = utf8.decode(initial.toBytes(), allowMalformed: true);
+          // 站点升级为阿里云 ESA 滑块验证后，未放行的请求会拿到交互式验证页；
+          // 弹 WebView 让用户滑一下，把放行 Cookie 同步回会话后重试原地址。
+          if (WafSolver.isInteractiveChallenge(html)) {
+            if (captchaRetries >= 2) {
+              throw HttpException('站点安全验证未通过，请稍后重试', uri: currentUri);
+            }
+            captchaRetries++;
+            final passed = await HttpSession.instance.completeVerification();
+            if (!passed) {
+              throw HttpException('站点要求完成安全验证，请先通过滑块验证后重试', uri: currentUri);
+            }
+            if (isSameOrigin) {
+              _parseCookiePairs(HttpSession.instance.cookieHeader)
+                  .forEach((key, value) => cookieMap[key] = value);
+            }
+            continue;
+          }
           // Discuz 扣积分附件：先 302 到 misc&action=attachcredit 的「提示信息」
           // 跳转页（此时服务端已扣积分），页面里带 ck 签名的链接才是真正的附件
           // 地址，必须顺着跳过去，不能把跳转页当成失败提示。

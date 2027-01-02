@@ -24,6 +24,16 @@ class WafSolver {
       (body.contains('var arg1=') || body.contains('acw_sc__v2')) &&
       body.contains('arg1');
 
+  /// 新版阿里云 ESA 交互式验证（滑块）页面。
+  ///
+  /// 页面由 `renderData` 里的 requestInfo 和 aliyunCaptcha 脚本组成，必须
+  /// 真人在 WebView 里拖动滑块拿到放行 Cookie，无法离线计算。
+  static bool isInteractiveChallenge(String body) =>
+      body.length < 80000 &&
+      body.contains('renderData') &&
+      body.contains('requestInfo') &&
+      (body.contains('aliyunCaptcha') || body.contains('captcha-element'));
+
   /// 返回应写入的 `acw_sc__v2` 值；解析失败返回 null。
   static String? solveFromHtml(String body) {
     final match = _argReg.firstMatch(body);

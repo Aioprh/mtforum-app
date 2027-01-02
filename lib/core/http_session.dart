@@ -73,6 +73,20 @@ class HttpSession {
   final Map<String, String> _cookies = <String, String>{};
   SharedPreferences? _prefs;
 
+  /// 新版滑块验证的 UI 回调，由 App 根节点注册；验证完成后应把 WebView
+  /// 里的放行 Cookie 同步回本会话。
+  Future<bool> Function()? verificationHandler;
+  Future<bool>? _verificationInFlight;
+
+  /// 触发一次交互式安全验证；并发请求共用同一次验证，避免连续弹出多个页面。
+  Future<bool> completeVerification() {
+    final handler = verificationHandler;
+    if (handler == null) return Future<bool>.value(false);
+    return _verificationInFlight ??= Future<bool>.sync(handler)
+        .catchError((_) => false)
+        .whenComplete(() => _verificationInFlight = null);
+  }
+
   static const Set<String> _attributes = {
     'expires', 'path', 'domain', 'max-age', 'httponly', 'secure',
     'samesite', 'priority', 'version', 'comment', 'partitioned',
@@ -249,6 +263,7 @@ class HttpSession {
   }) async {
     final target = method.toUpperCase() == 'POST' ? stripMobile(uri) : uri;
     uri = target;
+    var captchaRetries = 0;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         final result = await _send(
@@ -260,6 +275,19 @@ class HttpSession {
           userAgent: userAgent,
           headers: headers,
         );
+        if (WafSolver.isInteractiveChallenge(result.body)) {
+          if (captchaRetries >= 2) {
+            throw SiteException('站点安全验证未通过，请稍后重试', code: result.statusCode);
+          }
+          captchaRetries++;
+          final passed = await completeVerification();
+          if (!passed) {
+            throw SiteException('站点要求完成安全验证，请在弹出的验证页完成滑块后重试', code: result.statusCode);
+          }
+          // 验证通过不消耗普通网络重试次数。
+          attempt--;
+          continue;
+        }
         if (WafSolver.isChallenge(result.body)) {
           final cookie = WafSolver.solve(result.body);
           if (cookie != null && cookie.isNotEmpty) {

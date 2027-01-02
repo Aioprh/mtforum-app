@@ -5,11 +5,14 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/app_config.dart';
 import 'core/app_theme.dart';
+import 'core/http_session.dart';
 import 'core/block_list.dart';
 import 'mcp/mcp_server.dart';
 import 'services/message_watch.dart';
 import 'state/app_state.dart';
 import 'ui/app_shell.dart';
+import 'ui/navigation/app_routes.dart';
+import 'ui/pages/security_verification_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -44,16 +47,33 @@ class MtForumApp extends StatefulWidget {
 }
 
 class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 站点升级为阿里云 ESA 滑块验证后，HttpSession 遇到验证页时会回调这里
+    // 弹出应用内 WebView，用户滑过后 Cookie 自动同步回会话并重试原请求。
+    HttpSession.instance.verificationHandler = _showVerification;
   }
 
   @override
   void dispose() {
+    if (HttpSession.instance.verificationHandler == _showVerification) {
+      HttpSession.instance.verificationHandler = null;
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  Future<bool> _showVerification() async {
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return false;
+    final passed = await navigator.push<bool>(
+      appRoute(builder: (_) => const SecurityVerificationPage()),
+    );
+    return passed == true;
   }
 
   /// 回到前台补一次对齐：后台期间监听可能被系统收掉、前台服务也可能被杀过，
@@ -71,6 +91,7 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
       animation: AppState.instance,
       builder: (context, _) => MaterialApp(
         title: AppConfig.appName,
+        navigatorKey: _navigatorKey,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(AppState.instance.themeSeedColor),
         darkTheme: AppTheme.dark(AppState.instance.themeSeedColor),
