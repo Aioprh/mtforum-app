@@ -168,5 +168,61 @@ void main() {
         HttpSession.instance.verificationHandler = null;
       }
     });
+
+    test('冷启动并发请求晚拿到验证页时复用同伴结果，不再重复拉起验证', () async {
+      HttpSession.instance.removeCookie('waf_pass');
+      final release = Completer<void>();
+      var slowMode = false;
+      var handlerCalls = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _TestOverrides.port = server.port;
+      server.listen((req) async {
+        final cookie = req.headers.value('cookie') ?? '';
+        if (cookie.contains('waf_pass=ok')) {
+          req.response.write('<html><body>thread-list-ok</body></html>');
+          await req.response.close();
+          return;
+        }
+        if (slowMode) {
+          // 模拟慢响应：请求发出时未带放行 Cookie，但等验证完成后才拿到验证页。
+          await release.future;
+        }
+        req.response.headers.contentType = ContentType.html;
+        req.response.write(_captchaHtml);
+        await req.response.close();
+      });
+
+      late Future<List<Future<HttpResult>>> slowRequests;
+      HttpSession.instance.verificationHandler = () {
+        handlerCalls++;
+        slowMode = true;
+        // 在放行 Cookie 同步前发出两个并发请求，模拟首屏/公告/资料同时撞验证。
+        slowRequests = Future.value([
+          HttpSession.instance.get('https://bbs.binmt.cc/forum.php?mod=guide&mobile=2'),
+          HttpSession.instance.get('https://bbs.binmt.cc/forum.php?mod=forumdisplay&mobile=2'),
+        ]);
+        HttpSession.instance.setCookie('waf_pass', 'ok');
+        // 等 completeVerification 的 epoch 递增后再放开慢响应。
+        Future<void>.delayed(const Duration(milliseconds: 120), () {
+          if (!release.isCompleted) release.complete();
+        });
+        return Future<bool>.value(true);
+      };
+      try {
+        final first = await HttpSession.instance.get('https://bbs.binmt.cc/forum.php?mobile=2');
+        expect(first.body, contains('thread-list-ok'));
+        final slow = await slowRequests;
+        for (final future in slow) {
+          final result = await future;
+          expect(result.body, contains('thread-list-ok'));
+        }
+        expect(handlerCalls, 1, reason: '并发验证结果应被复用，不能反复拉起后台 WebView');
+      } finally {
+        HttpSession.instance.verificationHandler = null;
+        HttpSession.instance.removeCookie('waf_pass');
+        if (!release.isCompleted) release.complete();
+        await server.close(force: true);
+      }
+    });
   });
 }

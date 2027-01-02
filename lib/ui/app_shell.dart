@@ -51,8 +51,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // 冷启动那一次走启动 Intent，等首帧之后再取，Navigator 才稳。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_consumeLaunchRoute());
-      // main 里那次检测可能早于登录态恢复，这里补一次对齐。
-      unawaited(MessageWatch.instance.sync());
+      // 消息角标由 MessageWatch.start() 在 4 秒后建基线，这里不再抢首屏带宽，
+      // 避免冷启动和首页帖子流同时触发站点安全验证。
     });
     // 等首屏稳下来再查，别和首页的帖子请求抢带宽，也别一进来就弹窗。
     _autoCheckTimer = Timer(const Duration(seconds: 3), () {

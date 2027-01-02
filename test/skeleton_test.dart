@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mt_forum/data/models.dart';
 import 'package:mt_forum/ui/widgets/state_views.dart';
+import 'package:mt_forum/ui/widgets/thread_feed.dart';
 
 /// 骨架屏：三种形态都要能画，并且不会被安全区顶下去。
 void main() {
@@ -48,5 +52,32 @@ void main() {
     );
     final first = tester.getRect(find.byType(Column).first);
     expect(first.top, lessThan(60), reason: '安全区不能重复算进骨架的顶部内边距');
+  });
+
+  testWidgets('loader 永不返回时骨架屏也会超时转为错误页并可重试', (tester) async {
+    final gate = Completer<List<ThreadSummary>>();
+    var calls = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ThreadFeed(
+          loader: (_) {
+            calls++;
+            return calls == 1 ? gate.future : Future.value(<ThreadSummary>[]);
+          },
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('加载超时，请点击重试'), findsNothing);
+
+    await tester.pump(const Duration(seconds: 31));
+    await tester.pump();
+    expect(find.text('加载超时，请点击重试'), findsOneWidget);
+
+    await tester.tap(find.text('重新加载'));
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(find.text('加载超时，请点击重试'), findsNothing);
+    gate.complete(<ThreadSummary>[]);
   });
 }

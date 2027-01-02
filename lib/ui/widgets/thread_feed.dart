@@ -147,6 +147,15 @@ class _ThreadFeedState extends State<ThreadFeed> {
     return (viewport * 0.6).clamp(160.0, 720.0);
   }
 
+  /// 首屏与翻页的硬超时。站点偶发返回极慢的响应、或验证链路暂时挂住时，
+  /// 宁可显示「加载失败 + 重试」也不能让骨架屏一直转下去。
+  static const Duration _loaderTimeout = Duration(seconds: 30);
+
+  Future<List<ThreadSummary>> _guardedLoader(int page) =>
+      widget.loader(page).timeout(_loaderTimeout, onTimeout: () {
+        throw SiteException('加载超时，请点击重试');
+      });
+
   Future<void> _loadFirst() async {
     if (_loading) return;
     setState(() {
@@ -154,7 +163,7 @@ class _ThreadFeedState extends State<ThreadFeed> {
       _error = null;
     });
     try {
-      final batch = await widget.loader(1);
+      final batch = await _guardedLoader(1);
       if (!mounted) return;
       setState(() {
         _items
@@ -179,7 +188,7 @@ class _ThreadFeedState extends State<ThreadFeed> {
     if (_loading || !_hasMore) return;
     setState(() => _loading = true);
     try {
-      final batch = await widget.loader(_page + 1);
+      final batch = await _guardedLoader(_page + 1);
       if (!mounted) return;
       setState(() {
         _page += 1;

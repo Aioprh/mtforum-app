@@ -131,9 +131,11 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
     if (uri == null || !AppConfig.isForumHost(uri.host)) return;
     var stillCaptcha = false;
     try {
-      final result = await controller.evaluateJavascript(
-        source: "!!document.getElementById('renderData') || !!document.querySelector('#aliyunCaptcha-sliding-slider') || document.title === '滑动验证页面'",
-      );
+      final result = await controller
+          .evaluateJavascript(
+            source: "!!document.getElementById('renderData') || !!document.querySelector('#aliyunCaptcha-sliding-slider') || document.title === '滑动验证页面'",
+          )
+          .timeout(const Duration(seconds: 2));
       stillCaptcha = result == true || '$result' == 'true';
     } catch (_) {
       // 页面里没有可执行环境时按验证完成处理，交给后面的 Cookie 判断。

@@ -78,6 +78,11 @@ class HttpSession {
   Future<bool> Function()? verificationHandler;
   Future<bool>? _verificationInFlight;
 
+  /// 每完成一次有效验证就递增。冷启动会有多个并发请求同时拿到验证页 HTML，
+  /// 晚返回的那几个用这个序号判断「放行 Cookie 已经由同伴同步好了」，
+  /// 直接重试即可，不必再拉起一次后台 WebView 或弹第二层验证页。
+  int _verificationEpoch = 0;
+
   /// 刚刚验证通过但同一请求又被验证页拦住时回调（由静默验证器注册），
   /// 用于短时间内不再重复尝试后台静默验证。
   void Function()? onVerificationIneffective;
@@ -87,10 +92,14 @@ class HttpSession {
     final handler = verificationHandler;
     if (handler == null) return Future<bool>.value(false);
     return _verificationInFlight ??= Future<bool>.sync(handler)
+        .then((passed) {
+          if (passed) _verificationEpoch++;
+          return passed;
+        })
         .catchError((_) => false)
         // 最后一道兜底：正常流程内部都有超时，这里防止任何未知原因让请求
         // 永远挂在验证上（特别是用户把验证页留在后台很久的情况）。
-        .timeout(const Duration(seconds: 180), onTimeout: () => false)
+        .timeout(const Duration(seconds: 90), onTimeout: () => false)
         .whenComplete(() => _verificationInFlight = null);
   }
 
@@ -258,7 +267,34 @@ class HttpSession {
     );
   }
 
+  /// 单次业务请求的总时限。内部每一跳已有 20 秒超时，但重定向、验证重试
+  /// 叠加起来仍可能拖到几分钟；给整条链路封顶，避免首页一直转圈。
+  static const Duration _requestTimeout = Duration(seconds: 120);
+
   Future<HttpResult> _request(
+    String method,
+    Uri uri, {
+    Map<String, String>? form,
+    HttpUpload? upload,
+    String? referer,
+    String? userAgent,
+    Map<String, String>? headers,
+    bool retryWaf = true,
+  }) =>
+      _requestLoop(
+        method,
+        uri,
+        form: form,
+        upload: upload,
+        referer: referer,
+        userAgent: userAgent,
+        headers: headers,
+        retryWaf: retryWaf,
+      ).timeout(_requestTimeout, onTimeout: () {
+        throw SiteException('请求超时，请稍后重试');
+      });
+
+  Future<HttpResult> _requestLoop(
     String method,
     Uri uri, {
     Map<String, String>? form,
@@ -273,6 +309,7 @@ class HttpSession {
     var captchaRetries = 0;
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
+        final epochBefore = _verificationEpoch;
         final result = await _send(
           method,
           uri,
@@ -283,6 +320,11 @@ class HttpSession {
           headers: headers,
         );
         if (WafSolver.isInteractiveChallenge(result.body)) {
+          if (_verificationEpoch > epochBefore) {
+            // 同时发出的其它请求刚完成验证并同步了放行 Cookie，直接重试本请求。
+            attempt--;
+            continue;
+          }
           if (captchaRetries >= 2) {
             throw SiteException('站点安全验证未通过，请稍后重试', code: result.statusCode);
           }
@@ -369,8 +411,9 @@ class HttpSession {
       }
       request.followRedirects = false;
 
-      final streamed = await _client.send(request).timeout(_timeout);
-      final bytes = await streamed.stream.toBytes().timeout(_timeout);
+      // send 与读完整响应体合起来用一个总超时：分别超时会被服务端「慢速
+      // 滴答」不断续命，单个请求理论上能挂很久。
+      final (streamed, bytes) = await _sendOnce(request).timeout(_timeout);
       _absorbCookies(streamed.headers['set-cookie']?.split('\n') ?? const []);
 
       final status = streamed.statusCode;
@@ -389,6 +432,12 @@ class HttpSession {
       return HttpResult(status, body, currentUri, streamed.headers);
     }
     throw SiteException('页面跳转过于频繁');
+  }
+
+  Future<(http.StreamedResponse, List<int>)> _sendOnce(http.BaseRequest request) async {
+    final streamed = await _client.send(request);
+    final bytes = await streamed.stream.toBytes();
+    return (streamed, bytes);
   }
 
   String _decodeBody(List<int> bytes, String? encoding) {

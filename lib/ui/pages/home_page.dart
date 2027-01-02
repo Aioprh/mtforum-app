@@ -38,7 +38,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _loadAnnouncements({bool force = false}) async {
     try {
-      final list = await AppState.instance.announcements(force: force);
+      final list = await AppState.instance
+          .announcements(force: force)
+          .timeout(const Duration(seconds: 25));
       if (!mounted) return;
       setState(() => _announcements = list);
     } catch (_) {

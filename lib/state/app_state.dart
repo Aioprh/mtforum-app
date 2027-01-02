@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -169,9 +171,13 @@ class AppState extends ChangeNotifier {
     localReady = true;
     notifyListeners();
     if (isLoggedIn) {
-      refreshProfile();
-      // 不阻塞首屏；同一自然日成功后持久化日期，重复打开不会重复签到。
-      autoSignInOncePerDay();
+      // 首屏帖子流正在拉首页，稍让一让再发资料/签到请求：冷启动几个请求
+      // 同时撞上站点滑块验证时，会产生重复的后台 WebView 验证和长时间等待。
+      unawaited(Future<void>.delayed(const Duration(milliseconds: 900), () {
+        refreshProfile();
+        // 不阻塞首屏；同一自然日成功后持久化日期，重复打开不会重复签到。
+        autoSignInOncePerDay();
+      }));
     }
   }
 
