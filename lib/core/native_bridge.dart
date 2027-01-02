@@ -6,6 +6,31 @@ class NativeBridge {
 
   static const MethodChannel _channel = MethodChannel('cc.binmt.mt_forum/native');
 
+  /// 向带有 [marker] 标识的 WebView 注入原生触摸事件自动拖动滑块。
+  ///
+  /// 原生 MotionEvent 在 WebView 内触发 `isTrusted=true` 的触摸事件，绕过
+  /// 验证码对 JS 合成事件（`isTrusted=false`）的拦截。仅在 Android 上实现。
+  static Future<bool> dragWebViewSlider({
+    required String marker,
+    required double startX,
+    required double startY,
+    required double distance,
+    required double scale,
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>('dragWebViewSlider', {
+            'marker': marker,
+            'startX': startX,
+            'startY': startY,
+            'distance': distance,
+            'scale': scale,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 本机首选 ABI，例如 `arm64-v8a`；取不到返回空串。
   static Future<String> supportedAbi() async {
     try {

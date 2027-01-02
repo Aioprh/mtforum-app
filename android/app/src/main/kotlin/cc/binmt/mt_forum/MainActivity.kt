@@ -9,6 +9,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
@@ -57,6 +62,19 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 // 检测更新时要按 CPU 架构挑安装包，Dart 侧拿不到 ABI。
+                // 向指定验证 WebView 注入原生触摸事件自动拖动滑块（isTrusted=true）。
+                "dragWebViewSlider" -> {
+                    val marker = call.argument<String>("marker").orEmpty()
+                    val startX = call.argument<Number>("startX")?.toFloat() ?: 0f
+                    val startY = call.argument<Number>("startY")?.toFloat() ?: 0f
+                    val distance = call.argument<Number>("distance")?.toFloat() ?: 0f
+                    val scale = call.argument<Number>("scale")?.toFloat() ?: 1f
+                    if (marker.isBlank() || distance <= 0f) {
+                        result.success(false)
+                    } else {
+                        dispatchSliderDrag(marker, startX, startY, distance, scale, result)
+                    }
+                }
                 "supportedAbi" -> {
                     result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "")
                 }
@@ -174,6 +192,115 @@ class MainActivity : FlutterActivity() {
         val active = channel ?: return
         intent.removeExtra(MessageNotifications.EXTRA_ROUTE)
         active.invokeMethod("onNotificationTap", route)
+    }
+
+    private fun collectWebViews(view: View, out: MutableList<WebView>) {
+        if (view is WebView) out.add(view)
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                collectWebViews(view.getChildAt(i), out)
+            }
+        }
+    }
+
+    /**
+     * 在 [marker] 对应的 WebView 上用 MotionEvent 模拟一次接近真人的滑块拖动。
+     *
+     * 与 JS dispatchEvent 不同，走 Android 输入管线的 MotionEvent 在 WebView 内
+     * 触发的事件 isTrusted=true，可以通过阿里云验证码的前端校验。
+     */
+    private fun dispatchSliderDrag(
+        marker: String,
+        startX: Float,
+        startY: Float,
+        distance: Float,
+        scale: Float,
+        result: MethodChannel.Result,
+    ) {
+        val target: WebView? = runCatching {
+            val list = mutableListOf<WebView>()
+            collectWebViews(window.decorView, list)
+            list.lastOrNull { it.url?.contains(marker) == true }
+        }.getOrNull()
+
+        if (target == null) {
+            result.success(false)
+            return
+        }
+
+        var replied = false
+        runCatching {
+            val sf = if (scale.isFinite() && scale > 0f) scale else 1f
+            val sx = startX * sf
+            val sy = startY * sf
+            val distPx = distance * sf
+            val random = java.util.Random()
+            val handler = Handler(Looper.getMainLooper())
+            val downTime = SystemClock.uptimeMillis()
+
+            runCatching { target.requestFocus() }
+
+            fun fire(action: Int, x: Float, y: Float) {
+                runCatching {
+                    val ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                    try {
+                        target.dispatchTouchEvent(ev)
+                    } finally {
+                        ev.recycle()
+                    }
+                }
+            }
+
+            // 预先排好整条手势时间线（相对按下时刻的偏移毫秒）。
+            val events = mutableListOf<Triple<Long, Int, Pair<Float, Float>>>()
+            events.add(Triple(0L, MotionEvent.ACTION_DOWN, Pair(sx, sy)))
+
+            var elapsed = 140L + random.nextInt(120)
+            val steps = 38
+            val span = distPx * (1.0 - 0.01 * random.nextInt(4))
+            for (i in 1..steps) {
+                val t = i.toDouble() / steps
+                val ease = 1.0 - Math.pow(1.0 - t, 2.3)
+                val jitterX = (random.nextDouble() - 0.5) * 1.8 * sf
+                val jitterY = (random.nextDouble() - 0.5) * 2.6 * sf
+                val x = (sx + span * ease + jitterX).toFloat()
+                val y = (sy + jitterY).toFloat()
+                events.add(Triple(elapsed, MotionEvent.ACTION_MOVE, Pair(x, y)))
+                elapsed += (20 + random.nextInt(28)).toLong()
+            }
+            // 轻微过头再回正，模拟手指惯性修正。
+            for (i in 1..2) {
+                elapsed += (30 + random.nextInt(30)).toLong()
+                val over = distPx + (2 + random.nextInt(4)) * sf
+                events.add(Triple(elapsed, MotionEvent.ACTION_MOVE, Pair(sx + over.toFloat(), (sy + (random.nextDouble() - 0.5) * 1.6).toFloat())))
+            }
+            for (i in 1..2) {
+                elapsed += (40 + random.nextInt(40)).toLong()
+                val settle = distPx - (0.5 + random.nextDouble() * 1.5) * sf
+                events.add(Triple(elapsed, MotionEvent.ACTION_MOVE, Pair((sx + settle).toFloat(), (sy + (random.nextDouble() - 0.5)).toFloat())))
+            }
+            elapsed += (200 + random.nextInt(240)).toLong()
+            events.add(Triple(elapsed, MotionEvent.ACTION_UP, Pair((sx + distPx - 0.5 * sf).toFloat(), sy.toFloat())))
+
+            var finished = false
+            for (item in events) {
+                handler.postDelayed({
+                    if (!finished) fire(item.second, item.third.first, item.third.second)
+                }, item.first)
+            }
+            handler.postDelayed({
+                finished = true
+                if (!replied) {
+                    replied = true
+                    runCatching { result.success(true) }
+                }
+            }, elapsed + 80)
+        }.onFailure {
+            if (!replied) {
+                replied = true
+                runCatching { result.success(false) }
+            }
+        }
     }
 
     private fun hasNotificationPermission(): Boolean {

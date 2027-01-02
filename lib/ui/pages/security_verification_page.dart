@@ -1,17 +1,17 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:in_app_webview_flutter/flutter_inappwebview.dart';
 
 import '../../core/app_config.dart';
-import '../../core/http_session.dart';
+import '../../services/waf_verification_helper.dart';
 
 /// 站点启用阿里云 ESA 滑块验证时的应用内验证页。
 ///
-/// 站点对未放行的请求会返回一个交互式滑块页面，只有真人在浏览器里滑动后
-/// 才会下发放行 Cookie。这里用内嵌 WebView 打开验证页（提前带上登录 Cookie，
-/// 避免验证通过后掉登录态），滑过之后把 WebView 里的 Cookie 同步回
-/// [HttpSession] 并关闭页面，调用方随后带着新 Cookie 自动重试原请求。
+/// 静默自动验证未能通过时才会进入本页。进入后仍会用原生触摸事件自动尝试
+/// 拖几次滑块，自动通过直接返回；风控坚持要真人操作时用户可手动拖动。
 class SecurityVerificationPage extends StatefulWidget {
   const SecurityVerificationPage({super.key, this.entryUrl});
 
@@ -23,61 +23,82 @@ class SecurityVerificationPage extends StatefulWidget {
 }
 
 class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
+  late final String _token;
+  late final String _entry;
+  late final bool _canAutoDrag;
+
   InAppWebViewController? _controller;
   bool _cookiesSynced = false;
   bool _finished = false;
   bool _loading = true;
-  String _hint = '正在加载安全验证…';
+  bool _autoDragging = false;
+  String _hint = '正在准备验证…';
+
+  String get _marker => 'mt_verify=$_token';
 
   @override
   void initState() {
     super.initState();
-    unawaited(_syncCookiesToWebView());
+    _token = '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}'
+        '${Random().nextInt(1 << 20).toRadixString(36)}';
+    final rawBase = widget.entryUrl ?? '${AppConfig.base}forum.php?mobile=2';
+    final hasMarker = !rawBase.contains('mod=attachment');
+    // 附件直链不加标记参数，避免跳转回直链时触发 WebView 内下载。
+    _entry = hasMarker ? buildVerificationUrl(rawBase, 'mt_verify', _token) : rawBase;
+    _canAutoDrag = Platform.isAndroid && hasMarker;
+    unawaited(_prepare());
   }
 
-  Future<void> _syncCookiesToWebView() async {
-    try {
-      final raw = HttpSession.instance.cookieHeader;
-      if (raw.isNotEmpty) {
-        final manager = CookieManager.instance();
-        for (final part in raw.split(';')) {
-          final eq = part.indexOf('=');
-          if (eq <= 0) continue;
-          final name = part.substring(0, eq).trim();
-          final value = part.substring(eq + 1).trim();
-          if (name.isEmpty || value.isEmpty) continue;
-          await manager.setCookie(
-            url: WebUri(AppConfig.base),
-            name: name,
-            value: value,
-            path: '/',
-          );
-        }
-      }
-    } catch (_) {
-      // 同步失败时照常加载验证页。
-    }
+  Future<void> _prepare() async {
+    await syncSessionCookiesToWebView();
     if (mounted) setState(() => _cookiesSynced = true);
   }
 
-  /// 把 WebView 的 Cookie（含验证通过后站点下发的放行 Cookie）同步回原生会话。
-  Future<void> _harvestCookies() async {
-    try {
-      final cookies = await CookieManager.instance().getCookies(url: WebUri(AppConfig.base));
-      for (final cookie in cookies) {
-        if (cookie.name.isEmpty || cookie.value.isEmpty) continue;
-        HttpSession.instance.setCookie(cookie.name, cookie.value);
-      }
-    } catch (_) {
-      // 读取失败时保留原有 Cookie。
-    }
-  }
-
-  Future<void> _finish() async {
+  Future<void> _finish(bool passed) async {
     if (_finished) return;
     _finished = true;
-    await _harvestCookies();
-    if (mounted) Navigator.of(context).pop(true);
+    await harvestWebViewCookiesToSession();
+    if (mounted) Navigator.of(context).pop(passed);
+  }
+
+  Future<void> _runAutoDragAttempts() async {
+    if (_autoDragging || !_canAutoDrag) return;
+    _autoDragging = true;
+    var attempts = 0;
+    while (mounted && !_finished && attempts < 4) {
+      await Future<void>.delayed(const Duration(milliseconds: 1800));
+      if (!mounted || _finished) break;
+      final controller = _controller;
+      if (controller == null) continue;
+      try {
+        final raw = await controller.evaluateJavascript(source: kWafPageStateJs);
+        final state = parseWafPageState(raw, readyStateOk: true);
+        if (state != null && !state.isCaptcha) {
+          await _finish(true);
+          return;
+        }
+        if (state != null && state.sliderReady) {
+          attempts++;
+          if (mounted) {
+            setState(() => _hint = attempts == 1
+                ? '正在尝试自动滑动验证，也可以直接手动拖动…'
+                : '正在自动重试第 $attempts 次滑动…');
+          }
+          await tryAutoDragOnce(controller, _marker);
+          await Future<void>.delayed(const Duration(milliseconds: 2600));
+          continue;
+        }
+      } catch (_) {
+        // 忽略单次脚本执行异常，继续重试。
+      }
+      break;
+    }
+    if (mounted && !_finished) {
+      setState(() {
+        _autoDragging = false;
+        _hint = '如未自动通过，请手动按住滑块拖动到最右边';
+      });
+    }
   }
 
   Future<void> _onLoadStop(InAppWebViewController controller, WebUri? url) async {
@@ -87,34 +108,38 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
     var stillCaptcha = false;
     try {
       final result = await controller.evaluateJavascript(
-        source: "!!document.getElementById('renderData') || !!document.getElementById('captcha-element')",
+        source: "!!document.getElementById('renderData') || !!document.querySelector('#aliyunCaptcha-sliding-slider') || document.title === '滑动验证页面'",
       );
       stillCaptcha = result == true || '$result' == 'true';
     } catch (_) {
       // 页面里没有可执行环境时按验证完成处理，交给后面的 Cookie 判断。
     }
     if (stillCaptcha) {
-      if (mounted) setState(() => _hint = '请拖动滑块完成真人验证，通过后会自动继续');
+      if (mounted) setState(() => _hint = '正在尝试自动滑动验证，也可以直接手动拖动…');
+      unawaited(_runAutoDragAttempts());
       return;
     }
-    await _finish();
+    await _finish(true);
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final entry = widget.entryUrl ?? '${AppConfig.base}forum.php?mobile=2';
     return Scaffold(
       appBar: AppBar(
         title: const Text('安全验证'),
         actions: [
           IconButton(
             tooltip: '刷新验证页',
-            onPressed: () => _controller?.reload(),
+            onPressed: () {
+              setState(() => _hint = '正在重新加载验证…');
+              _controller?.reload();
+              unawaited(_runAutoDragAttempts());
+            },
             icon: const Icon(Icons.refresh_rounded),
           ),
           TextButton(
-            onPressed: _finish,
+            onPressed: () => _finish(true),
             child: const Text('已完成'),
           ),
         ],
@@ -143,12 +168,13 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
             child: !_cookiesSynced
                 ? const Center(child: CircularProgressIndicator())
                 : InAppWebView(
-                    initialUrlRequest: URLRequest(url: WebUri(entry)),
+                    initialUrlRequest: URLRequest(url: WebUri(_entry)),
                     initialSettings: InAppWebViewSettings(
                       javaScriptEnabled: true,
                       domStorageEnabled: true,
                       thirdPartyCookiesEnabled: true,
                       supportMultipleWindows: false,
+                      useHybridComposition: true,
                       userAgent: AppConfig.userAgent,
                     ),
                     onWebViewCreated: (controller) {

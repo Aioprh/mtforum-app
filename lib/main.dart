@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -9,6 +10,7 @@ import 'core/http_session.dart';
 import 'core/block_list.dart';
 import 'mcp/mcp_server.dart';
 import 'services/message_watch.dart';
+import 'services/silent_waf_verifier.dart';
 import 'state/app_state.dart';
 import 'ui/app_shell.dart';
 import 'ui/navigation/app_routes.dart';
@@ -68,6 +70,12 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
   }
 
   Future<bool> _showVerification() async {
+    // 先在后台离屏 WebView 里自动尝试滑块验证，全程不打扰用户；
+    // 只有风控坚持要求人工滑块时才弹出可见验证页兜底。
+    if (Platform.isAndroid) {
+      final silentOk = await SilentWafVerifier.instance.attempt();
+      if (silentOk) return true;
+    }
     final navigator = _navigatorKey.currentState;
     if (navigator == null) return false;
     final passed = await navigator.push<bool>(
@@ -96,6 +104,14 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
         theme: AppTheme.light(AppState.instance.themeSeedColor),
         darkTheme: AppTheme.dark(AppState.instance.themeSeedColor),
         themeMode: AppState.instance.themeMode,
+        builder: (context, child) {
+          return Stack(
+            children: [
+              const SilentWafVerifierLayer(),
+              if (child != null) child,
+            ],
+          );
+        },
         locale: const Locale('zh', 'CN'),
         supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en', 'US')],
         localizationsDelegates: const [
