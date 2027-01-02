@@ -117,9 +117,9 @@ Future<void> syncSessionCookiesToWebView() async {
         name: name,
         value: value,
         path: '/',
-      );
+      ).timeout(const Duration(milliseconds: 800));
     } catch (_) {
-      // 单个 Cookie 写失败不阻塞其余。
+      // 单个 Cookie 写失败或超时不阻塞其余。
     }
   }
 }
@@ -129,12 +129,16 @@ Future<int> harvestWebViewCookiesToSession() async {
   final manager = CookieManager.instance();
   final merged = <String, String>{};
   try {
-    for (final c in await manager.getCookies(url: WebUri(AppConfig.base))) {
+    final list = await manager
+        .getCookies(url: WebUri(AppConfig.base))
+        .timeout(const Duration(seconds: 2));
+    for (final c in list) {
       if (c.name.isNotEmpty) merged[c.name] = '${c.value ?? ''}';
     }
   } catch (_) {}
   try {
-    for (final c in await manager.getAllCookies()) {
+    final all = await manager.getAllCookies().timeout(const Duration(seconds: 1));
+    for (final c in all) {
       final domain = c.domain ?? '';
       if (c.name.isNotEmpty && domain.contains('binmt.cc')) {
         merged[c.name] = '${c.value ?? ''}';
@@ -147,9 +151,8 @@ Future<int> harvestWebViewCookiesToSession() async {
     HttpSession.instance.setCookie(entry.key, entry.value);
     count++;
   }
-  try {
-    await manager.flush();
-  } catch (_) {}
+  // 不要调用 manager.flush()：插件安卓侧 MyCookieManager.flush 没有回调
+  // MethodChannel.Result，Dart 的 await 会永久挂起，导致整个请求卡死。
   return count;
 }
 
@@ -157,7 +160,9 @@ Future<int> harvestWebViewCookiesToSession() async {
 Future<bool> tryAutoDragOnce(InAppWebViewController? controller, String marker) async {
   if (controller == null) return false;
   try {
-    final raw = await controller.evaluateJavascript(source: kWafPageStateJs);
+    final raw = await controller
+        .evaluateJavascript(source: kWafPageStateJs)
+        .timeout(const Duration(seconds: 2));
     final state = parseWafPageState(raw, readyStateOk: true);
     if (state == null || !state.sliderReady) return false;
     return await NativeBridge.dragWebViewSlider(
@@ -166,7 +171,7 @@ Future<bool> tryAutoDragOnce(InAppWebViewController? controller, String marker) 
       startY: state.centerY,
       distance: state.travel,
       scale: state.dpr,
-    );
+    ).timeout(const Duration(seconds: 6));
   } catch (_) {
     return false;
   }

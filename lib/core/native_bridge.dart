@@ -24,7 +24,7 @@ class NativeBridge {
             'startY': startY,
             'distance': distance,
             'scale': scale,
-          }) ??
+          }).timeout(const Duration(seconds: 6)) ??
           false;
     } catch (_) {
       return false;

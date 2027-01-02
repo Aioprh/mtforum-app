@@ -73,7 +73,9 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
     // 先在后台离屏 WebView 里自动尝试滑块验证，全程不打扰用户；
     // 只有风控坚持要求人工滑块时才弹出可见验证页兜底。
     if (Platform.isAndroid) {
-      final silentOk = await SilentWafVerifier.instance.attempt();
+      final silentOk = await SilentWafVerifier.instance
+          .attempt()
+          .timeout(const Duration(seconds: 12), onTimeout: () => false);
       if (silentOk) return true;
     }
     final navigator = _navigatorKey.currentState;

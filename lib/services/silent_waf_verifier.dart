@@ -16,22 +16,29 @@ class SilentWafVerifier {
   static final SilentWafVerifier instance = SilentWafVerifier._();
 
   Future<bool> Function()? _runner;
+  VoidCallback? _canceller;
 
-  void registerRunner(Future<bool> Function()? runner) {
+  void registerRunner(Future<bool> Function()? runner, {VoidCallback? cancel}) {
     _runner = runner;
+    _canceller = cancel;
   }
 
   /// 尝试在后台（不弹任何可见页面）完成验证。
   ///
-  /// 成功返回 true；风控坚持要求人工滑动或非 Android 平台时返回 false，
-  /// 调用方再决定是否弹出人工验证页兜底。
+  /// 成功返回 true；风控坚持要求人工滑动、超时或非 Android 平台时返回 false，
+  /// 调用方再决定是否弹出人工验证页兜底。这里保证最多等待 10 秒左右，
+  /// 任何底层通道卡住都不会让页面请求一直转圈。
   Future<bool> attempt() async {
     if (!Platform.isAndroid) return false;
     final runner = _runner;
     if (runner == null) return false;
     try {
-      return await runner();
+      return await runner().timeout(const Duration(seconds: 10), onTimeout: () {
+        _canceller?.call();
+        return false;
+      });
     } catch (_) {
+      _canceller?.call();
       return false;
     }
   }
@@ -62,7 +69,7 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
   @override
   void initState() {
     super.initState();
-    SilentWafVerifier.instance.registerRunner(_attempt);
+    SilentWafVerifier.instance.registerRunner(_attempt, cancel: _cancel);
   }
 
   @override
@@ -71,6 +78,20 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
       SilentWafVerifier.instance.registerRunner(null);
     }
     super.dispose();
+  }
+
+  /// 外部超时兜底：作废当前后台尝试并立刻卸载离屏 WebView。
+  void _cancel() {
+    _runCounter++;
+    _busy = false;
+    if (!mounted) return;
+    if (_active) {
+      setState(() {
+        _active = false;
+        _cookiesSynced = false;
+        _controller = null;
+      });
+    }
   }
 
   Future<bool> _attempt() async {
@@ -104,13 +125,13 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
         _cookiesSynced = false;
       });
 
-      await syncSessionCookiesToWebView();
+      await syncSessionCookiesToWebView().timeout(const Duration(seconds: 2));
       if (!mounted || runId != _runCounter) {
         return finish(false);
       }
       setState(() => _cookiesSynced = true);
 
-      final deadline = DateTime.now().add(const Duration(seconds: 28));
+      final deadline = DateTime.now().add(const Duration(seconds: 9));
       var dragCount = 0;
       var cleanObservations = 0;
 
@@ -118,7 +139,7 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
         if (!mounted || runId != _runCounter) {
           return finish(false);
         }
-        await Future<void>.delayed(const Duration(milliseconds: 650));
+        await Future<void>.delayed(const Duration(milliseconds: 600));
         if (!mounted || runId != _runCounter) {
           return finish(false);
         }
@@ -128,7 +149,9 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
 
         WafSliderGeometry? state;
         try {
-          final raw = await controller.evaluateJavascript(source: kWafPageStateJs);
+          final raw = await controller
+              .evaluateJavascript(source: kWafPageStateJs)
+              .timeout(const Duration(seconds: 2));
           state = parseWafPageState(raw, readyStateOk: true);
         } catch (_) {
           continue;
@@ -137,9 +160,10 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
 
         if (!state.isCaptcha) {
           cleanObservations++;
-          // 连续两次（间隔约 1.3 秒）都不是验证页，说明已放行并跳回正文页。
+          // 连续两次（间隔约 1.2 秒）都不是验证页，说明已放行并跳回正文页。
           if (cleanObservations >= 2) {
-            await harvestWebViewCookiesToSession();
+            await harvestWebViewCookiesToSession()
+                .timeout(const Duration(seconds: 2));
             if (!mounted || runId != _runCounter) return finish(false);
             return finish(true);
           }
@@ -147,16 +171,16 @@ class _SilentWafVerifierLayerState extends State<SilentWafVerifierLayer> {
         }
         cleanObservations = 0;
 
-        if (state.sliderReady && dragCount < 4) {
+        if (state.sliderReady && dragCount < 2) {
           dragCount++;
           await tryAutoDragOnce(controller, _marker);
           // 给服务端校验 + location.replace 跳转留出时间，再回来检查。
-          await Future<void>.delayed(const Duration(milliseconds: 3000));
+          await Future<void>.delayed(const Duration(milliseconds: 2500));
         }
       }
 
       // 超时前最后再收一次 Cookie，避免最后一次拖动刚通过就被放弃。
-      await harvestWebViewCookiesToSession();
+      await harvestWebViewCookiesToSession().timeout(const Duration(seconds: 2));
       return finish(false);
     } catch (_) {
       return finish(false);

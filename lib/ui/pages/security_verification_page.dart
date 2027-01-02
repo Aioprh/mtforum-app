@@ -50,14 +50,22 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
   }
 
   Future<void> _prepare() async {
-    await syncSessionCookiesToWebView();
+    try {
+      await syncSessionCookiesToWebView().timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // 同步超时或失败也继续加载验证页，避免一直转圈。
+    }
     if (mounted) setState(() => _cookiesSynced = true);
   }
 
   Future<void> _finish(bool passed) async {
     if (_finished) return;
     _finished = true;
-    await harvestWebViewCookiesToSession();
+    try {
+      await harvestWebViewCookiesToSession().timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // 收 Cookie 失败或超时也照常关闭验证页，原请求会按现有 Cookie 重试。
+    }
     if (mounted) Navigator.of(context).pop(passed);
   }
 
@@ -71,7 +79,9 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
       final controller = _controller;
       if (controller == null) continue;
       try {
-        final raw = await controller.evaluateJavascript(source: kWafPageStateJs);
+        final raw = await controller
+            .evaluateJavascript(source: kWafPageStateJs)
+            .timeout(const Duration(seconds: 2));
         final state = parseWafPageState(raw, readyStateOk: true);
         if (state != null && !state.isCaptcha) {
           await _finish(true);

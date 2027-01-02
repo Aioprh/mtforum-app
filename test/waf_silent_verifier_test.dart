@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
+import 'package:in_app_webview_flutter/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mt_forum/core/http_session.dart';
 import 'package:mt_forum/core/native_bridge.dart';
 import 'package:mt_forum/services/silent_waf_verifier.dart';
 import 'package:mt_forum/services/waf_verification_helper.dart';
@@ -85,5 +89,72 @@ void main() {
       // 测试宿主是 Linux，Platform.isAndroid 为 false，直接短路返回 false。
       expect(await SilentWafVerifier.instance.attempt(), isFalse);
     });
+
+    test('收 WebView Cookie 不调用会永久挂起的 flush，并合并域 Cookie', () async {
+      InAppWebViewPlatform.instance ??= _FakeInAppWebViewPlatform();
+      final fake = _FakeInAppWebViewPlatform.cookieManager;
+      addTearDown(() {
+        HttpSession.instance
+          ..removeCookie('acw_tc')
+          ..removeCookie('cdn_sec_tc')
+          ..removeCookie('isg');
+      });
+
+      final count = await harvestWebViewCookiesToSession()
+          .timeout(const Duration(seconds: 5));
+      expect(count, greaterThanOrEqualTo(2));
+      expect(HttpSession.instance.cookie('acw_tc'), 'pass123');
+      expect(HttpSession.instance.cookie('cdn_sec_tc'), 'sec456');
+      expect(HttpSession.instance.cookie('isg'), 'domain789');
+      // 插件真实实现里 flush 永远不会回调，这里确认我们不再调用它。
+      expect(fake.flushCalls, 0);
+    });
   });
+}
+
+
+class _FakeCookieManager extends PlatformCookieManager {
+  _FakeCookieManager()
+      : super.implementation(const PlatformCookieManagerCreationParams());
+
+  int flushCalls = 0;
+
+  @override
+  Future<List<Cookie>> getCookies({
+    required WebUri url,
+    PlatformInAppWebViewController? iosBelow11WebViewController,
+    PlatformInAppWebViewController? webViewController,
+  }) async {
+    return [
+      Cookie(name: 'acw_tc', value: 'pass123', domain: 'bbs.binmt.cc', path: '/'),
+      Cookie(name: 'cdn_sec_tc', value: 'sec456', domain: 'bbs.binmt.cc', path: '/'),
+    ];
+  }
+
+  @override
+  Future<List<Cookie>> getAllCookies() async {
+    return [
+      Cookie(name: 'isg', value: 'domain789', domain: '.binmt.cc', path: '/'),
+    ];
+  }
+
+  @override
+  Future<void> flush() {
+    flushCalls++;
+    // 模拟插件安卓侧 MyCookieManager.flush 不回调导致 Dart 永久挂起。
+    return Completer<void>().future;
+  }
+}
+
+class _FakeInAppWebViewPlatform extends InAppWebViewPlatform {
+  static final _FakeCookieManager cookieManager = _FakeCookieManager();
+
+  @override
+  PlatformCookieManager createPlatformCookieManager(
+    PlatformCookieManagerCreationParams params,
+  ) =>
+      cookieManager;
+
+  @override
+  PlatformCookieManager createPlatformCookieManagerStatic() => cookieManager;
 }
