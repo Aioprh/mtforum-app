@@ -78,12 +78,19 @@ class HttpSession {
   Future<bool> Function()? verificationHandler;
   Future<bool>? _verificationInFlight;
 
+  /// 刚刚验证通过但同一请求又被验证页拦住时回调（由静默验证器注册），
+  /// 用于短时间内不再重复尝试后台静默验证。
+  void Function()? onVerificationIneffective;
+
   /// 触发一次交互式安全验证；并发请求共用同一次验证，避免连续弹出多个页面。
   Future<bool> completeVerification() {
     final handler = verificationHandler;
     if (handler == null) return Future<bool>.value(false);
     return _verificationInFlight ??= Future<bool>.sync(handler)
         .catchError((_) => false)
+        // 最后一道兜底：正常流程内部都有超时，这里防止任何未知原因让请求
+        // 永远挂在验证上（特别是用户把验证页留在后台很久的情况）。
+        .timeout(const Duration(seconds: 180), onTimeout: () => false)
         .whenComplete(() => _verificationInFlight = null);
   }
 
@@ -279,6 +286,7 @@ class HttpSession {
           if (captchaRetries >= 2) {
             throw SiteException('站点安全验证未通过，请稍后重试', code: result.statusCode);
           }
+          if (captchaRetries > 0) onVerificationIneffective?.call();
           captchaRetries++;
           final passed = await completeVerification();
           if (!passed) {

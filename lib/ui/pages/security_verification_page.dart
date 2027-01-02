@@ -73,41 +73,55 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
     if (_autoDragging || !_canAutoDrag) return;
     _autoDragging = true;
     var attempts = 0;
-    while (mounted && !_finished && attempts < 4) {
-      await Future<void>.delayed(const Duration(milliseconds: 1800));
-      if (!mounted || _finished) break;
-      final controller = _controller;
-      if (controller == null) continue;
-      try {
-        final raw = await controller
-            .evaluateJavascript(source: kWafPageStateJs)
-            .timeout(const Duration(seconds: 2));
-        final state = parseWafPageState(raw, readyStateOk: true);
-        if (state != null && !state.isCaptcha) {
+    final deadline = DateTime.now().add(const Duration(seconds: 18));
+    try {
+      while (mounted &&
+          !_finished &&
+          attempts < 4 &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 1600));
+        if (!mounted || _finished) return;
+        final controller = _controller;
+        if (controller == null) {
+          attempts++;
+          continue;
+        }
+        WafSliderGeometry? state;
+        try {
+          final raw = await controller
+              .evaluateJavascript(source: kWafPageStateJs)
+              .timeout(const Duration(seconds: 2));
+          state = parseWafPageState(raw, readyStateOk: true);
+        } catch (_) {
+          attempts++;
+          continue;
+        }
+        if (state == null) {
+          attempts++;
+          continue;
+        }
+        if (!state.isCaptcha) {
           await _finish(true);
           return;
         }
-        if (state != null && state.sliderReady) {
+        if (!state.sliderReady) {
           attempts++;
-          if (mounted) {
-            setState(() => _hint = attempts == 1
-                ? '正在尝试自动滑动验证，也可以直接手动拖动…'
-                : '正在自动重试第 $attempts 次滑动…');
-          }
-          await tryAutoDragOnce(controller, _marker);
-          await Future<void>.delayed(const Duration(milliseconds: 2600));
           continue;
         }
-      } catch (_) {
-        // 忽略单次脚本执行异常，继续重试。
+        attempts++;
+        if (mounted) {
+          setState(() => _hint = attempts == 1
+              ? '正在尝试自动滑动验证，也可以直接手动拖动…'
+              : '正在自动重试第 $attempts 次滑动…');
+        }
+        await tryAutoDragOnce(controller, _marker);
+        await Future<void>.delayed(const Duration(milliseconds: 2400));
       }
-      break;
-    }
-    if (mounted && !_finished) {
-      setState(() {
-        _autoDragging = false;
-        _hint = '如未自动通过，请手动按住滑块拖动到最右边';
-      });
+    } finally {
+      _autoDragging = false;
+      if (mounted && !_finished) {
+        setState(() => _hint = '如未自动通过，请手动按住滑块拖动到最右边');
+      }
     }
   }
 
@@ -125,7 +139,11 @@ class _SecurityVerificationPageState extends State<SecurityVerificationPage> {
       // 页面里没有可执行环境时按验证完成处理，交给后面的 Cookie 判断。
     }
     if (stillCaptcha) {
-      if (mounted) setState(() => _hint = '正在尝试自动滑动验证，也可以直接手动拖动…');
+      if (mounted) {
+        setState(() => _hint = _canAutoDrag
+            ? '正在尝试自动滑动验证，也可以直接手动拖动…'
+            : '请按住滑块拖动到最右边完成验证');
+      }
       unawaited(_runAutoDragAttempts());
       return;
     }

@@ -98,6 +98,38 @@ void main() {
       }
     });
 
+    test('验证通过后仍被验证页拦住时触发无效标记并最终报错', () async {
+      var captchaServed = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _TestOverrides.port = server.port;
+      server.listen((req) async {
+        captchaServed++;
+        req.response.headers.contentType = ContentType.html;
+        req.response.write(_captchaHtml);
+        await req.response.close();
+      });
+      var handlerCalls = 0;
+      var ineffectiveCalls = 0;
+      HttpSession.instance.verificationHandler = () async {
+        handlerCalls++;
+        return true;
+      };
+      HttpSession.instance.onVerificationIneffective = () => ineffectiveCalls++;
+      try {
+        await HttpSession.instance.get('https://bbs.binmt.cc/forum.php?mobile=2');
+        fail('应当抛出 SiteException');
+      } on SiteException catch (e) {
+        expect(e.message, contains('安全验证'));
+        expect(captchaServed, 3);
+        expect(handlerCalls, 2);
+        expect(ineffectiveCalls, 1);
+      } finally {
+        HttpSession.instance.verificationHandler = null;
+        HttpSession.instance.onVerificationIneffective = null;
+        await server.close(force: true);
+      }
+    });
+
     test('用户取消验证时给出明确提示', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       _TestOverrides.port = server.port;

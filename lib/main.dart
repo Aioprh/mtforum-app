@@ -58,6 +58,8 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
     // 站点升级为阿里云 ESA 滑块验证后，HttpSession 遇到验证页时会回调这里
     // 弹出应用内 WebView，用户滑过后 Cookie 自动同步回会话并重试原请求。
     HttpSession.instance.verificationHandler = _showVerification;
+    HttpSession.instance.onVerificationIneffective =
+        SilentWafVerifier.instance.markIneffective;
   }
 
   @override
@@ -65,12 +67,18 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
     if (HttpSession.instance.verificationHandler == _showVerification) {
       HttpSession.instance.verificationHandler = null;
     }
+    if (HttpSession.instance.onVerificationIneffective ==
+        SilentWafVerifier.instance.markIneffective) {
+      HttpSession.instance.onVerificationIneffective = null;
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
+  bool _verificationPageOpen = false;
+
   Future<bool> _showVerification() async {
-    // 先在后台离屏 WebView 里自动尝试滑块验证，全程不打扰用户；
+    // 先在后台用 Headless WebView 自动尝试滑块验证，全程不打扰用户；
     // 只有风控坚持要求人工滑块时才弹出可见验证页兜底。
     if (Platform.isAndroid) {
       final silentOk = await SilentWafVerifier.instance
@@ -78,12 +86,19 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
           .timeout(const Duration(seconds: 12), onTimeout: () => false);
       if (silentOk) return true;
     }
+    // 兜底页面已经开着时不要叠第二层，避免重复路由。
+    if (_verificationPageOpen) return false;
     final navigator = _navigatorKey.currentState;
     if (navigator == null) return false;
-    final passed = await navigator.push<bool>(
-      appRoute(builder: (_) => const SecurityVerificationPage()),
-    );
-    return passed == true;
+    _verificationPageOpen = true;
+    try {
+      final passed = await navigator.push<bool>(
+        appRoute(builder: (_) => const SecurityVerificationPage()),
+      );
+      return passed == true;
+    } finally {
+      _verificationPageOpen = false;
+    }
   }
 
   /// 回到前台补一次对齐：后台期间监听可能被系统收掉、前台服务也可能被杀过，
@@ -106,14 +121,6 @@ class _MtForumAppState extends State<MtForumApp> with WidgetsBindingObserver {
         theme: AppTheme.light(AppState.instance.themeSeedColor),
         darkTheme: AppTheme.dark(AppState.instance.themeSeedColor),
         themeMode: AppState.instance.themeMode,
-        builder: (context, child) {
-          return Stack(
-            children: [
-              const SilentWafVerifierLayer(),
-              if (child != null) child,
-            ],
-          );
-        },
         locale: const Locale('zh', 'CN'),
         supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en', 'US')],
         localizationsDelegates: const [

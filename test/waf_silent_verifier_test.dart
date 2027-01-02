@@ -85,6 +85,13 @@ void main() {
       expect(args['scale'], 3);
     });
 
+    test('markIneffective 后冷却期内直接跳过静默尝试', () async {
+      SilentWafVerifier.instance.resetForTest();
+      SilentWafVerifier.instance.markIneffective();
+      expect(await SilentWafVerifier.instance.attempt(), isFalse);
+      SilentWafVerifier.instance.resetForTest();
+    });
+
     test('非 Android 平台或未挂载静默层时 attempt 安全返回 false', () async {
       // 测试宿主是 Linux，Platform.isAndroid 为 false，直接短路返回 false。
       expect(await SilentWafVerifier.instance.attempt(), isFalse);

@@ -448,6 +448,9 @@ class DownloadManager extends ChangeNotifier {
             if (captchaRetries >= 2) {
               throw HttpException('站点安全验证未通过，请稍后重试', uri: currentUri);
             }
+            if (captchaRetries > 0) {
+              HttpSession.instance.onVerificationIneffective?.call();
+            }
             captchaRetries++;
             final passed = await HttpSession.instance.completeVerification();
             if (!passed) {
